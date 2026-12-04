@@ -156,6 +156,20 @@ python scripts/compose_report.py \
 
 HTML 打开时先显示生成期内嵌的静态 SVG 图表，无需 JavaScript；允许 JavaScript 时再以 ECharts 增强 tooltip、图例等交互，交互失败仍保留静态图表。静态优先渲染不保证会剥离 SVG / 图片或只展示 HTML 源码的平台能显示图表。
 
+<!-- DOMAIN_DELIVERABLES_README_DOC -->
+### 领域原生交付物（Multi-Format Deliverables）
+
+除标准 `report.html` / `report.md` / `report.json` 外，默认还在同一输出目录自动生成贴合本领域工作流的高价值交付件：
+
+| 文件 | 说明 |
+| --- | --- |
+| `企业合规资质与到期预警台账_<主体>.xlsx` | 4-Sheet 资质台账（资质到期预警与总览 / 全量证书到期预警台账 / 企业资质与高新领域矩阵 / 行政许可与排污许可证） |
+| `企业合规资质认证墙_<主体>.html` | 纯离线交互资质认证墙与到期预警看板（按大类/到期状态筛选 + 静态 `<svg>` 保底），零外部 CDN |
+
+- 依赖扩展：`openpyxl`；可在命令行附加 `--no-deliverables` 仅输出基础 HTML/MD/JSON。
+- 兼容性参数：附加 `--basic-only` 可跳过本 Skill 兼容新增的扩展 MCP 工具调用（`qualification_bigdata_pollution_permit`），仅保留基础工具调用。
+- **核验与边界**：缺失或未披露到期日的资质证书严格标注为“待核验”，绝不推断为“已过期”或“长期有效”。
+
 ### 重渲染已有 JSON
 
 不重新调用 MCP，直接从已有 JSON 重渲染：

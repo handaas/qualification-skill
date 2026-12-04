@@ -23,12 +23,20 @@ import copy
 import datetime as dt
 import json
 import pathlib
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from common import REPORT_BANNER, REPORT_TYPE, attach_pagination, call_tool_once, collect_detail_pages, paid_call_scope, json_dumps, load_json_file, print_json
 import mcp_client
+from qual_conclusions import synthesize_qual_conclusions
 from semantic_review import prepare_draft
 from render_report import render_html, render_markdown, html_to_pdf
+from qual_expiry_model import build_qual_expiry_model
+from qual_hygiene import clean_qual_payload, summarize_hygiene
+from qual_cross_probe import probe_qual_cross
+from qual_forensics import analyze_qual_forensics
+from deliver_qual_workbook import build_qual_workbook
+from deliver_qual_wall import render_qual_wall_html
 
 SAMPLE_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "report.example.json"
 
@@ -39,6 +47,43 @@ T_ENTERPRISE = "qualification_bigdata_enterprise_qualifications"
 T_LICENSE = "qualification_bigdata_administrative_licenses"
 T_PROFILE = "qualification_bigdata_qualification_certificate_profile"
 T_HITECH = "qualification_bigdata_hitech_enterprise_cert"
+T_POLLUTION = "qualification_bigdata_pollution_permit"
+
+
+def _available_tool_names() -> set[str]:
+    try:
+        if not mcp_client.get_connection_config():
+            return set()
+        return set(mcp_client.tool_names())
+    except Exception:
+        return set()
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name or "").strip()).strip("_")
+    return (cleaned or "目标企业")[:40]
+
+
+def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
+    """Produce 4-Sheet Qualification Expiry Workbook & Compliance Qualification Wall HTML."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subject = payload.get("subject") or {}
+    core = payload.setdefault("core_analysis", {})
+    if "qual_expiry" not in core:
+        core["qual_expiry"] = build_qual_expiry_model(
+            payload, dry_run=bool((payload.get("data_source") or {}).get("dry_run"))
+        )
+    safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
+    xlsx_path = out_dir / f"企业合规资质与到期预警台账_{safe_name}.xlsx"
+    html_path = out_dir / f"企业合规资质认证墙_{safe_name}.html"
+    build_qual_workbook(payload, xlsx_path)
+    html_path.write_text(render_qual_wall_html(payload), encoding="utf-8")
+    deliverables = [
+        {"kind": "xlsx", "title": "企业合规资质与到期预警台账（4-Sheet Excel）", "path": str(xlsx_path)},
+        {"kind": "wall_html", "title": "企业合规资质认证墙与到期看板（HTML）", "path": str(html_path)},
+    ]
+    payload["deliverables"] = deliverables
+    return deliverables
 
 
 # --------------------------------------------------------------------------- #
@@ -357,9 +402,11 @@ def build_caliber(subject: Mapping[str, Any]) -> Dict[str, Any]:
     data_scope = "资质证书概况、荣誉资质、企业资质、行政许可、高新技术企业认证、资质类别聚类、高新技术领域覆盖、获证年度趋势"
     if products == ["企业模糊查询"]:
         data_scope = "仅执行企业模糊查询；主体未唯一确认，未调用资质业务产品"
+    kw_labels = {"name": "企业名称", "socialCreditCode": "统一社会信用代码", "regNumber": "注册号", "nameId": "企业ID"}
+    kw_cn = kw_labels.get(str(subject.get("keywordType") or "name"), str(subject.get("keywordType") or "企业名称"))
     return {
         "match_target": subject.get("enterprise") or subject.get("match_raw"),
-        "match_type": f"资质大数据按企业主体匹配（keywordType={subject.get('keywordType', 'name')}）",
+        "match_type": f"资质大数据按企业主体匹配（匹配依据：{kw_cn}）",
         "data_scope": data_scope,
         "products": products,
         "limit": "数据来自资质公开数据库；少量字段可能存在更新延迟。",
@@ -764,7 +811,7 @@ def build_abstract(subject: Mapping[str, Any], core: Mapping[str, Any], metrics:
 # Dry-run sample
 # --------------------------------------------------------------------------- #
 
-def build_dry_run_payload(raw: str, keyword_type: str) -> Dict[str, Any]:
+def build_dry_run_payload(raw: str, keyword_type: str, *, include_extended: bool = True, deep_probe: bool = True) -> Dict[str, Any]:
     try:
         sample = load_json_file(SAMPLE_PATH)
     except Exception:
@@ -772,9 +819,26 @@ def build_dry_run_payload(raw: str, keyword_type: str) -> Dict[str, Any]:
     sample = sample if isinstance(sample, dict) else {}
     subject = sample.get("subject") or {"enterprise": raw, "matchKeyword": raw, "keywordType": keyword_type, "match_raw": raw}
     subject = {**subject, "match_raw": raw, "keywordType": keyword_type}
-    core = sample.get("core_analysis") or {}
+    core = copy.deepcopy(sample.get("core_analysis") or {})
+    if not include_extended:
+        core.pop("pollution_records", None)
+    _, a1 = clean_qual_payload(core.get("enterprise_records") or [], dataset="企业资质", key_fields=("资质类型", "发布日期"), date_fields=("发布日期", "截止日期"))
+    _, a2 = clean_qual_payload(core.get("license_records") or [], dataset="行政许可", key_fields=("许可事项", "决定文书号"), date_fields=("有效期自", "有效期至"))
+    _, a3 = clean_qual_payload(core.get("hitech_records") or [], dataset="高新认定", key_fields=("证书编号", "资质类别"), date_fields=("颁证日期", "截止日期"))
     metrics = sample.get("metrics") or []
-    return _assemble(subject, core, metrics, dry_run=True)
+    report = _assemble(subject, core, metrics, dry_run=True)
+    report["core_analysis"]["qual_forensics"] = analyze_qual_forensics(
+        report["core_analysis"],
+        cross_probe={"probed": True, "bid_total": 0, "penalty_count": 0, "serious_count": 0} if deep_probe else None,
+        deep_probe_enabled=deep_probe,
+        extended_enabled=include_extended,
+    )
+    report.setdefault("data_source", {})["data_hygiene"] = summarize_hygiene([a1, a2, a3])
+    report["data_source"]["enabled_modules"] = {
+        "extended_enabled": bool(include_extended),
+        "deep_probe_enabled": bool(deep_probe),
+    }
+    return synthesize_qual_conclusions(report)
 
 
 # --------------------------------------------------------------------------- #
@@ -852,7 +916,16 @@ def _assemble(subject: Mapping[str, Any], core: Mapping[str, Any], metrics: Sequ
 
 
 @paid_call_scope
-def build_payload(raw: str, keyword_type: str, page_size: int, max_pages: Optional[int] = 1) -> Dict[str, Any]:
+def build_payload(
+    raw: str,
+    keyword_type: str,
+    page_size: int,
+    max_pages: Optional[int] = 1,
+    *,
+    include_extended: bool = False,
+    deep_probe: bool = False,
+    probe_top: int = 10,
+) -> Dict[str, Any]:
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages 必须为正整数")
     resolved = resolve_enterprise_name(raw)
@@ -869,8 +942,23 @@ def build_payload(raw: str, keyword_type: str, page_size: int, max_pages: Option
     license_p = _collect_detail_pages(T_LICENSE, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
     hitech = _collect_detail_pages(T_HITECH, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
 
+    # First step after MCP retrieval: deduplicate & validate expiry/publish dates
+    enterprise_q, eq_aud = clean_qual_payload(enterprise_q, dataset="企业资质", key_fields=("qualificationType", "publishDate", "publishDept"), date_fields=("publishDate", "endDate"))
+    license_p, lp_aud = clean_qual_payload(license_p, dataset="行政许可", key_fields=("licenseName", "documentNo", "authority"), date_fields=("beginDate", "endDate", "validFrom", "validTo"))
+    hitech, ht_aud = clean_qual_payload(hitech, dataset="高新认定", key_fields=("certNo", "certificateNo", "qualificationType"), date_fields=("publishDate", "endDate", "certDate"))
+    hygiene_audits = [eq_aud, lp_aud, ht_aud]
+
+    pollution_raw = None
+    if include_extended and T_POLLUTION in _available_tool_names():
+        pollution_raw = _collect_detail_pages(T_POLLUTION, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
+        if not _is_api_error(pollution_raw):
+            pollution_raw, pl_aud = clean_qual_payload(pollution_raw, dataset="排污许可证", key_fields=("certNo", "certificateNo", "certName"), date_fields=("beginDate", "endDate", "publishDate"))
+            hygiene_audits.append(pl_aud)
+
     subject = build_subject(raw, resolved, keyword_type)
     core = build_core_analysis(profile, honor, enterprise_q, license_p, hitech)
+    if include_extended and pollution_raw is not None and not _is_api_error(pollution_raw):
+        core["pollution_records"] = [r for r in _first_list(pollution_raw) if isinstance(r, dict) and _has_evidence(r)]
     metrics = build_metrics(
         profile if isinstance(profile, dict) else {},
         honor, enterprise_q, license_p, hitech, core,
@@ -879,7 +967,23 @@ def build_payload(raw: str, keyword_type: str, page_size: int, max_pages: Option
     # --- Enterprise profile enrichment (from fuzzy_search) ---
     _enrich_metrics_with_profile(metrics, resolved.get("record") if isinstance(resolved, dict) else None)
     report = _assemble(subject, core, metrics, dry_run=False)
-    return attach_pagination(report, {"企业资质": enterprise_q, "行政许可": license_p, "高新技术企业认证": hitech})
+    paginated_map = {"企业资质": enterprise_q, "行政许可": license_p, "高新技术企业认证": hitech}
+    if include_extended and pollution_raw is not None:
+        paginated_map["排污许可证"] = pollution_raw
+        report.setdefault("data_source", {}).setdefault("products", []).append({"name": "排污许可证", "product_id": "669fb43c20af1f9f069fd234"})
+    probe_res = probe_qual_cross(enterprise) if (deep_probe and probe_top > 0) else None
+    report["core_analysis"]["qual_forensics"] = analyze_qual_forensics(
+        report["core_analysis"],
+        cross_probe=probe_res,
+        deep_probe_enabled=bool(deep_probe),
+        extended_enabled=bool(include_extended),
+    )
+    report.setdefault("data_source", {})["data_hygiene"] = summarize_hygiene(hygiene_audits)
+    report["data_source"]["enabled_modules"] = {
+        "extended_enabled": bool(include_extended),
+        "deep_probe_enabled": bool(deep_probe),
+    }
+    return attach_pagination(report, paginated_map)
 
 
 def _refresh_quality_report(report: Dict[str, Any]) -> Dict[str, Any]:
@@ -906,7 +1010,7 @@ def _refresh_quality_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "metric": "section_fill_rate",
         "note": "章节填充率，仅表示有返回内容的 section 占比，不是内容准确率",
     }
-    return report
+    return synthesize_qual_conclusions(report)
 
 
 def _merge_review_records(previous: Any, current: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -1035,24 +1139,42 @@ def main() -> None:
     parser.add_argument("--output", help="输出 JSON 路径；省略则打印到 stdout")
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
+    parser.add_argument("--basic-only", action="store_true", help="仅调用基础资质接口，不探测排污许可证扩展接口（交付物中直接隐藏排污板块）")
+    parser.add_argument("--probe-top", type=int, default=10, help="L4跨招投标门槛与风控处罚穿透上限（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="关闭L4跨招投标与风控吊销风险核验（交付物中直接隐藏L4板块）")
+    parser.add_argument("--no-deliverables", action="store_true", help="跳过生成资质到期预警台账 Excel 与合规资质认证墙 HTML")
     args = parser.parse_args()
 
     if not 1 <= args.page_size <= 50:
         parser.error("--page-size 必须在 1 到 50 之间")
     if args.max_pages < 1:
         parser.error("--max-pages 必须为正整数")
+    ext_on = not args.basic_only
+    deep_on = not args.no_deep_probe
     if args.dry_run:
-        payload = build_dry_run_payload(args.enterprise, args.keyword_type)
+        payload = build_dry_run_payload(args.enterprise, args.keyword_type, include_extended=ext_on, deep_probe=deep_on)
     else:
-        payload = build_payload(args.enterprise, args.keyword_type, args.page_size, args.max_pages)
+        payload = build_payload(
+            args.enterprise, args.keyword_type, args.page_size, args.max_pages,
+            include_extended=ext_on, deep_probe=deep_on, probe_top=max(0, args.probe_top),
+        )
 
     payload = prepare_draft(payload)
+
+    if not args.no_deliverables:
+        deliv_dir = None
+        if args.report_output:
+            deliv_dir = pathlib.Path(args.report_output).expanduser().parent
+        elif args.output:
+            deliv_dir = pathlib.Path(args.output).expanduser().parent
+        if deliv_dir is not None:
+            generate_deliverables(payload, deliv_dir)
 
     if args.output:
         out = pathlib.Path(args.output).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json_dumps(payload, pretty=True), encoding="utf-8")
-        print_json({"ok": True, "json": str(out), "dry_run": args.dry_run})
+        print_json({"ok": True, "json": str(out), "dry_run": args.dry_run, "deliverables": payload.get("deliverables", [])})
     else:
         print_json(payload)
 
