@@ -1,4 +1,9 @@
 interface:
-  display_name: "企业合规资质清单与到期预警"
-  short_description: "基于资质大数据 MCP（含排污许可证），产出 4-Sheet 资质到期预警台账（.xlsx）、合规资质认证墙（.html）及基线报告。"
-  default_prompt: "使用 $qualification-report 对「企业名称」做合规资质与到期排查，输出 4-Sheet 到期预警台账 Excel、合规资质认证墙 HTML 及基线报告。"
+  display_name: "企业资质许可与到期悬崖预警（V2）"
+  short_description: "V2 高质量交付物驱动：企业资质许可与到期悬崖预警（单一旗舰双态看板 + 领域 Office + IM 速报 + A4 PDF）"
+  default_prompt: >-
+    严格执行 qualification-skill V2 三步脚本闭环：
+    1) 视情况轻量澄清（带(推荐)项）；
+    2) 运行 python3 <SKILL_DIR>/scripts/collect_data.py 采集清洗并输出 data.json；
+    3) 结合 data.json 编写可选 ai_insights.json 深化研判；
+    4) 运行 python3 <SKILL_DIR>/scripts/build_deliverables.py 编译单一旗舰双态 HTML、领域 Office、IM 速报与可选 PDF，确保 verify_gate.py 返回 ok:true（严禁产出旧版 report.html/report.md 或甩锅文案）。

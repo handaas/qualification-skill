@@ -92,7 +92,7 @@ def render_qual_wall_html(payload: Mapping[str, Any]) -> str:
     kw_placeholder = "输入高新、排污、许可、发证机关..." if ext_on else "输入高新、许可、发证机关..."
     hygiene_html = (
         f'<div class="notice" style="border-left-color:#0284c7;background:var(--badge);color:var(--badge-fg);">'
-        f'<strong>MCP 回数质检与清洗：</strong>{_esc(hygiene.get("summary_text"))}</div>'
+        f'<strong>数据问题发现以及处理方式：</strong>{_esc(hygiene.get("summary_text"))}</div>'
         if hygiene.get("summary_text") else ""
     )
     findings = [f for f in (forensics.get("findings") or []) if isinstance(f, Mapping)]
@@ -110,7 +110,7 @@ def render_qual_wall_html(payload: Mapping[str, Any]) -> str:
                 f'<tr><td><strong>{_esc(c.get("核验维度"))}</strong></td><td><code>{_esc(c.get("来源MCP"))}</code></td><td>{_esc(c.get("核查结果"))}</td><td><span class="badge">{_esc(c.get("关注级别"))}</span></td></tr>'
                 for c in cross_rows
             )
-            c_tbl = f'<div class="panel-title" style="margin-top:14px;">跨 MCP 招投标门槛与行政处罚吊销穿透</div><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--navy);color:#fff;"><th style="padding:7px;text-align:left;">核验维度</th><th style="padding:7px;text-align:left;">来源 MCP</th><th style="padding:7px;text-align:left;">核查结果</th><th style="padding:7px;text-align:left;">关注级别</th></tr></thead><tbody>{c_tr}</tbody></table>'
+            c_tbl = f'<div class="panel-title" style="margin-top:14px;">招投标门槛与行政处罚吊销交叉核验</div><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--navy);color:#fff;"><th style="padding:7px;text-align:left;">核验维度</th><th style="padding:7px;text-align:left;">数据来源</th><th style="padding:7px;text-align:left;">核查结果</th><th style="padding:7px;text-align:left;">关注级别</th></tr></thead><tbody>{c_tr}</tbody></table>'
         forensics_html = (
             '<section class="card"><div class="panel-title">资质到期悬崖与合规穿透研判</div>'
             f'<table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--navy);color:#fff;"><th style="padding:7px;text-align:left;">层级</th><th style="padding:7px;text-align:left;">研判主题</th><th style="padding:7px;text-align:left;">关注级别</th><th style="padding:7px;text-align:left;">客观事实依据</th><th style="padding:7px;text-align:left;">核查建议</th></tr></thead><tbody>{f_tr}</tbody></table>'

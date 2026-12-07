@@ -118,13 +118,13 @@ def analyze_qual_forensics(
         serv_cnt = int(cross_probe.get("serious_count") or 0)
         cross_rows.append({
             "核验维度": "招投标门槛与资质体系匹配",
-            "来源MCP": "bidding-mcp-server",
+            "来源MCP": "招采与监管处罚专项数据",
             "核查结果": f"主体关联招投标记录总量 {bid_total} 条，当前归集企业资质/许可/高新共 {len(ent)+len(lic)+len(hitech)} 项",
             "关注级别": "中关注" if (bid_total >= 10 and (expired > 0 or expiring_90 > 0)) else "提示参考",
         })
         cross_rows.append({
             "核验维度": "行政处罚与严重违法吊销风险穿透",
-            "来源MCP": "enterprise-risk-mcp-server",
+            "来源MCP": "招采与监管处罚专项数据",
             "核查结果": f"行政处罚样本 {pen_cnt} 条、严重违法失信 {serv_cnt} 条",
             "关注级别": "高关注" if serv_cnt > 0 else ("中关注" if pen_cnt >= 2 else "提示参考"),
         })
