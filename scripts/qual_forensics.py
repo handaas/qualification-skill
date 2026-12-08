@@ -65,27 +65,42 @@ def analyze_qual_forensics(
     if extended_enabled and pollution:
         _scan(pollution, "certName", "endDate")
 
-    # L3-1: Expiry cliff & renewal priority
+    sub_agg = core.get("subsidiary_aggregation") if isinstance(core.get("subsidiary_aggregation"), Mapping) else {}
+    if sub_agg.get("triggered"):
+        subs_list = [x for x in (sub_agg.get("subsidiaries") or []) if isinstance(x, Mapping)]
+        sub_txt = "；".join(
+            f"「{x.get('entity', '-')}」{x.get('fetched_total', 0)} 项"
+            for x in subs_list[:3]
+        )
+        findings.append({
+            "layer": "集团主体资质补充",
+            "title": f"母公司本级持证 {sub_agg.get('parent_cert_count', 0)} 项，已补充归集 {len(subs_list)} 家核心运营主体共 {sub_agg.get('subsidiary_cert_count', 0)} 项证照",
+            "risk_level": "核心发现",
+            "evidence": f"{sub_agg.get('trigger_reason') or '已分主体补采'}；核心运营主体持证：{sub_txt or '-'}。",
+            "action": "台账已按「所属主体」独立分列母公司与运营主体资质；参与招投标或合规准入时须以实际签约/投标主体持证为准。",
+        })
+
+    # Expiry cliff & renewal priority
     if expired > 0 or expiring_90 > 0:
         findings.append({
-            "layer": "L3-到期悬崖",
+            "layer": "到期悬崖预警",
             "title": "证照过期与 90 天内临期续办预警",
             "risk_level": "高关注" if expired > 0 else "中关注",
             "evidence": f"在纳管 {total_tracked} 项证照中，已过期 {expired} 项、90天内临期 {expiring_90} 项（样本：{'、'.join(urgent_items[:3])}）。",
             "action": "立即核查已过期与临期证照的续期/换证进度，避免在招投标资格预审或监管抽检中失格。",
         })
 
-    # L3-2: Undisclosed expiry ratio
+    # Undisclosed expiry ratio
     if total_tracked >= 3 and unknown_exp / total_tracked >= 0.5:
         findings.append({
-            "layer": "L3-原件核验",
+            "layer": "原件核验提示",
             "title": "到期日未披露比例偏高",
             "risk_level": "提示参考",
             "evidence": f"{total_tracked} 项资质许可中有 {unknown_exp} 项未披露明确截止日期（约 {unknown_exp / total_tracked * 100:.0f}%）。",
             "action": "缺失到期日不等同失效，应在投标或尽调前要求企业提供证照原件扫描件及发证机关官网查询截图。",
         })
 
-    # L3-3: Recent certification momentum
+    # Recent certification momentum
     year_rows = [r for r in (core.get("cert_year_trend") or []) if isinstance(r, Mapping)]
     recent_years = [int(str(r.get("年份"))[:4]) for r in year_rows if str(r.get("年份") or "")[:4].isdigit()]
     if recent_years:
@@ -93,24 +108,24 @@ def analyze_qual_forensics(
         gap = today.year - latest_y
         if gap >= 2:
             findings.append({
-                "layer": "L3-获证活跃度",
+                "layer": "获证活跃度",
                 "title": "近两年未见新增公开资质记录",
                 "risk_level": "提示参考",
                 "evidence": f"最近一次公开获证年份为 {latest_y} 年，距今已隔 {gap} 年。",
                 "action": "核实企业近年是否处于资质换证空窗期、研发认定停滞或资质转移至子公司持有。",
             })
 
-    # L3-4: Pollution permit highlight (only when extended_enabled and records exist)
+    # Pollution permit highlight (only when extended_enabled and records exist)
     if extended_enabled and pollution:
         findings.append({
-            "layer": "L3-环保许可",
+            "layer": "环保许可纳管",
             "title": "排污许可证合规纳管线索",
             "risk_level": "提示参考",
-            "evidence": f"扩展接口检出排污许可证记录 {len(pollution)} 条，企业涉及生产排放监管。",
+            "evidence": f"扩展核查检出排污许可证记录 {len(pollution)} 条，企业涉及生产排放监管。",
             "action": "核查排污许可有效期限与自行监测年报披露，防范环保停产整顿风险。",
         })
 
-    # L4: Cross-MCP deep verification (ONLY when deep_probe_enabled)
+    # Deep verification (ONLY when deep_probe_enabled)
     cross_rows: List[Dict[str, Any]] = []
     if deep_probe_enabled and isinstance(cross_probe, Mapping) and cross_probe.get("probed"):
         bid_total = int(cross_probe.get("bid_total") or 0)
@@ -130,16 +145,16 @@ def analyze_qual_forensics(
         })
         if serv_cnt > 0 or pen_cnt > 0:
             findings.append({
-                "layer": "L4-跨源吊销风险",
+                "layer": "监管处罚核验",
                 "title": "行政处罚/违法记录对资质效力交叉核验",
                 "risk_level": "高关注" if serv_cnt > 0 else "中关注",
-                "evidence": f"穿透 enterprise-risk 检出行政处罚 {pen_cnt} 条、严重违法 {serv_cnt} 条。",
+                "evidence": f"监管风险核查检出行政处罚 {pen_cnt} 条、严重违法 {serv_cnt} 条。",
                 "action": "逐条核验处罚事由是否触及高新资格取消、环保/安监许可暂扣或政府采购禁入条款。",
             })
 
     if not findings:
         findings.append({
-            "layer": "L3-基线核查",
+            "layer": "基线核查",
             "title": "合规资质与许可基线复核",
             "risk_level": "提示参考",
             "evidence": f"当前口径核验企业资质 {len(ent)} 项、许可 {len(lic)} 项、高新 {len(hitech)} 项、荣誉 {len(honor)} 项，未见已过期异常。",
@@ -156,6 +171,6 @@ def analyze_qual_forensics(
         "cross_verifications": cross_rows,
         "summary_kpis": [
             {"label": "过期/90天临期", "value": f"{expired}/{expiring_90} 项", "hint": "已过期与90天内需续办证照计数"},
-            {"label": "深度研判信号", "value": f"{len(findings)} 项", "hint": "L3到期悬崖/续办检查" + (" + L4招投标与处罚穿透" if deep_probe_enabled else "")},
+            {"label": "深度研判信号", "value": f"{len(findings)} 项", "hint": "到期悬崖与续办核查" + ("及招投标处罚核验" if deep_probe_enabled else "")},
         ],
     }

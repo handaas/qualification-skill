@@ -105,7 +105,7 @@ def _pagination_gate(report: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = False, is_l4: bool = False) -> Tuple[str, float]:
     if is_l4:
-        return "高置信(跨源核验)", 1.0
+        return "高置信(多维核验)", 1.0
     if is_stats:
         return "高置信(全量统计)", 0.95
     trunc = gate.get("truncated") or []
@@ -113,7 +113,7 @@ def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = Fal
         return f"中置信(样本{sample_n}条)", 0.85
     if trunc and sample_n > 0:
         lbl, f, t = trunc[0]
-        return f"样本观察({f}/{t}条，建议--max-pages 5)", 0.68
+        return f"样本观察({f}/{t}条，可扩样复核)", 0.68
     if sample_n > 0:
         return f"样本观察(样本{sample_n}条)", 0.72
     return "线索观察(待补采)", 0.60
@@ -216,7 +216,7 @@ def _apply_conclusions(
             extra_bits.append(consolidated_limit_note)
         if gate["small_truncated"]:
             lbl, f, t = gate["truncated"][0]
-            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计请使用 --max-pages 5 或更高预算。"
+            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计可扩大分页采样范围复核。"
             if "采样边界提示" not in str(caliber.get("limit") or ""):
                 extra_bits.append(gate_txt)
         if extra_bits:
@@ -231,30 +231,46 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     gate = _pagination_gate(report)
     out: List[Dict[str, Any]] = []
 
+    mmap = {str(m.get("label") or ""): str(m.get("value") or "-") for m in (report.get("metrics") or []) if isinstance(m, Mapping)}
+    tot_cert = mmap.get("证书总数") or mmap.get("资质总数") or "-"
+    recent_cert = mmap.get("近一年获证") or mmap.get("近一年新获证书") or "-"
+    ht_cnt = mmap.get("高新技术企业认证") or str(len(core.get("hitech_records") or []))
+    ent_q = mmap.get("企业资质") or str(len(core.get("enterprise_records") or []))
+    lic_q = mmap.get("行政许可") or str(len(core.get("license_records") or []))
+    if tot_cert != "-" or recent_cert != "-":
+        conf, cs = _detail_conf(0, gate, is_stats=True)
+        out.append(_mk(
+            "核心发现", conf, cs, "企业资质资产全貌与近期获证节奏",
+            f"公开证书总量 {tot_cert} 项（近一年新获 {recent_cert} 项），涵盖高新技术企业认证 {ht_cnt} 条、企业专项资质 {ent_q} 项、行政许可 {lic_q} 项",
+            "汇总认监委体系认证、行业准入许可、高企认定与专项荣誉资质记录",
+            "按招投标与业务合作准入门槛逐项核对核心资质等级、发证机关及有效截止日",
+        ))
+
     exp = int(f.get("expired_count") or 0)
     exp90 = int(f.get("expiring_90_count") or 0)
     unk = int(f.get("unknown_expiry_count") or 0)
     if exp > 0 or exp90 > 0:
         conf, cs = _detail_conf(exp + exp90, gate, is_stats=True)
         out.append(_mk(
-            "高关注" if exp > 0 else "中关注", conf, cs, "L3证书到期与续证预警",
+            "高关注" if exp > 0 else "中关注", conf, cs, "证书到期与续证预警",
             f"检出已过期证书 {exp} 张、90 天内临期证书 {exp90} 张（另 {unk} 张未披露到期日待人工核验）",
-            "基于高企/行政许可/企业资质效期倒计时扫描",
+            "基于高企、行政许可与企业资质效期倒计时扫描",
             "立即核查已过期及临期资质是否影响政企投标资格、税收优惠或排污合规，尽快启动复审换证",
         ))
     elif unk > 0:
         conf, cs = _detail_conf(unk, gate)
         out.append(_mk(
-            "中关注", conf, cs, "L3证书有效期缺失待核验",
+            "中关注", conf, cs, "证书有效期缺失待核验",
             f"当前样本中有 {unk} 张证书/许可未返回明确截止日期",
-            "上游公开记录未标注有效期时不可默认长期有效",
+            "公开登记未标注有效期时不可默认长期有效",
             "向企业索要核心行业准入许可证与体系证书扫描件核验真实有效期",
         ))
 
     for fd in (f.get("findings") or [])[:2]:
         conf, cs = _detail_conf(0, gate, is_stats=True)
+        layer_clean = str(fd.get("layer") or "资质结构分析").replace("L3", "").replace("L4", "").strip()
         out.append(_mk(
-            str(fd.get("risk_level") or "核心发现"), conf, cs, str(fd.get("layer") or "L3资质结构"),
+            str(fd.get("risk_level") or "核心发现"), conf, cs, layer_clean,
             str(fd.get("title") or "-"),
             str(fd.get("evidence") or "-"),
             str(fd.get("action") or "对照招标准入与政策申报门槛逐项核验原件"),
@@ -263,10 +279,10 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     for cv in (f.get("cross_verifications") or [])[:2]:
         conf, cs = _detail_conf(0, gate, is_l4=True)
         out.append(_mk(
-            str(cv.get("关注级别") or "提示参考"), conf, cs, f"L4{cv.get('核验维度', '跨源核验')}",
+            str(cv.get("关注级别") or "提示参考"), conf, cs, f"{cv.get('核验维度', '合规关联核对')}",
             str(cv.get("核查结果") or "-"),
-            f"来源：{cv.get('来源MCP', '-')}",
-            "排查环保/行业监管行政处罚是否触及资质吊销或高企复审红线",
+            "结合公开行政处罚与监管记录交叉核对",
+            "排查环保及行业监管行政处罚是否触及资质吊销或高企复审红线",
         ))
     return out
 

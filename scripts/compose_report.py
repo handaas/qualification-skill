@@ -511,13 +511,27 @@ def build_core_analysis(profile: Any, honor: Any, enterprise: Any, license_p: An
     }
 
 
-def _build_honor_rows(honor: Any) -> List[Dict[str, Any]]:
+def _extract_brand_root(enterprise: str) -> str:
+    root = re.sub(
+        r"^(?:中国|北京市?|上海市?|深圳市?|广州市?|杭州市?|天津市?|重庆市?|苏州市?|成都市?|武汉市?|南京市?|珠海市?|广东省?|浙江省?|江苏省?)",
+        "",
+        str(enterprise or "").strip(),
+    )
+    root = re.split(
+        r"(?:科技|技术|集团|控股|电子|通讯|网络|信息|股份|有限|责任|实业|商业|电器|汽车|新能源|生物|医疗|医药|投资|发展|国际|工业|制造|软件)",
+        root,
+    )[0].strip("()（）")
+    return root
+
+
+def _build_honor_rows(honor: Any, *, entity_group: str = "母公司本级") -> List[Dict[str, Any]]:
     rows = []
     for item in _first_list(honor):
         if not isinstance(item, dict) or not _has_evidence(item):
             continue
         valid = "、".join([d for d in (_text(item.get("eaqBeginDate")), _text(item.get("eaqEndDate"))) if d]) or "-"
         rows.append({
+            "所属主体": entity_group,
             "资质类型": _text(item.get("eaqType")) or _text(item.get("eaqTitle")) or "-",
             "资质级别": _text(item.get("eaqRecognitionLevel")) or "-",
             "认定机关": _text(item.get("eaqAuthority")) or "-",
@@ -527,8 +541,9 @@ def _build_honor_rows(honor: Any) -> List[Dict[str, Any]]:
     return rows
 
 
-def _enterprise_display_row(item: Mapping[str, Any]) -> Dict[str, Any]:
+def _enterprise_display_row(item: Mapping[str, Any], *, entity_group: str = "母公司本级") -> Dict[str, Any]:
     return {
+        "所属主体": entity_group,
         "资质类型": _text(item.get("qualificationType")) or "-",
         "资质类别聚类": _text(item.get("qualificationClasses")) or "-",
         "资质级别": _text(item.get("qualificationLevel")) or "-",
@@ -556,8 +571,8 @@ def _unique_enterprise_items(enterprise: Any) -> List[Dict[str, Any]]:
     return unique
 
 
-def _build_enterprise_rows(enterprise: Any) -> List[Dict[str, Any]]:
-    return [_enterprise_display_row(item) for item in _unique_enterprise_items(enterprise)]
+def _build_enterprise_rows(enterprise: Any, *, entity_group: str = "母公司本级") -> List[Dict[str, Any]]:
+    return [_enterprise_display_row(item, entity_group=entity_group) for item in _unique_enterprise_items(enterprise)]
 
 
 def _class_cluster_rows(enterprise: Any) -> List[Dict[str, Any]]:
@@ -601,13 +616,14 @@ def _cert_year_rows(enterprise: Any) -> List[Dict[str, Any]]:
     return [{"年份": y, "数量": n} for y, n in sorted(counter.items())]
 
 
-def _build_license_rows(license_p: Any) -> List[Dict[str, Any]]:
+def _build_license_rows(license_p: Any, *, entity_group: str = "母公司本级") -> List[Dict[str, Any]]:
     rows = []
     seen = set()
     for item in _first_list(license_p):
         if not isinstance(item, dict) or not _has_evidence(item):
             continue
         row = {
+            "所属主体": entity_group,
             "许可事项": _text(item.get("fileName")) or _text(item.get("content")) or "-",
             "决定文书号": _text(item.get("creditPubLicenseId")) or "-",
             "许可机关": _text(item.get("authority")) or "-",
@@ -615,7 +631,7 @@ def _build_license_rows(license_p: Any) -> List[Dict[str, Any]]:
             "有效期自": _text(item.get("beginDate")) or "-",
             "有效期至": _text(item.get("endDate")) or "-",
         }
-        stable_key = tuple(row[k] for k in ("许可事项", "决定文书号", "许可机关", "当前状态", "有效期自", "有效期至"))
+        stable_key = tuple(row[k] for k in ("所属主体", "许可事项", "决定文书号", "许可机关", "当前状态", "有效期自", "有效期至"))
         if stable_key in seen:
             continue
         seen.add(stable_key)
@@ -653,7 +669,7 @@ def _cert_validity(status: Any, expire: Any, as_of: Optional[dt.date] = None) ->
     return "日期与状态不明"
 
 
-def _build_hitech_rows(hitech: Any) -> List[Dict[str, Any]]:
+def _build_hitech_rows(hitech: Any, *, entity_group: str = "母公司本级") -> List[Dict[str, Any]]:
     rows = []
     for item in _first_list(hitech):
         if not isinstance(item, dict) or not _has_evidence(item):
@@ -661,6 +677,7 @@ def _build_hitech_rows(hitech: Any) -> List[Dict[str, Any]]:
         status = _text(item.get("certStatus")) or "-"
         expire = _text(item.get("certExpireTime")) or "-"
         rows.append({
+            "所属主体": entity_group,
             "证书编号": _text(item.get("certId")) or "-",
             "资质类别": _text(item.get("certType")) or "-",
             "发证机构": _text(item.get("certAuthority")) or "-",
@@ -821,7 +838,14 @@ def build_abstract(subject: Mapping[str, Any], core: Mapping[str, Any], metrics:
 # Dry-run sample
 # --------------------------------------------------------------------------- #
 
-def build_dry_run_payload(raw: str, keyword_type: str, *, include_extended: bool = True, deep_probe: bool = True) -> Dict[str, Any]:
+def build_dry_run_payload(
+    raw: str,
+    keyword_type: str,
+    *,
+    include_extended: bool = True,
+    deep_probe: bool = True,
+    include_subsidiaries: bool = False,
+) -> Dict[str, Any]:
     try:
         sample = load_json_file(SAMPLE_PATH)
     except Exception:
@@ -830,6 +854,10 @@ def build_dry_run_payload(raw: str, keyword_type: str, *, include_extended: bool
     subject = sample.get("subject") or {"enterprise": raw, "matchKeyword": raw, "keywordType": keyword_type, "match_raw": raw}
     subject = {**subject, "match_raw": raw, "keywordType": keyword_type}
     core = copy.deepcopy(sample.get("core_analysis") or {})
+    for list_k in ("enterprise_records", "license_records", "hitech_records", "honor_records", "pollution_records"):
+        for r in core.get(list_k) or []:
+            if isinstance(r, dict) and not r.get("所属主体"):
+                r["所属主体"] = "母公司本级"
     if not include_extended:
         core.pop("pollution_records", None)
     _, a1 = clean_qual_payload(core.get("enterprise_records") or [], dataset="企业资质", key_fields=("资质类型", "发布日期"), date_fields=("发布日期", "截止日期"))
@@ -837,6 +865,17 @@ def build_dry_run_payload(raw: str, keyword_type: str, *, include_extended: bool
     _, a3 = clean_qual_payload(core.get("hitech_records") or [], dataset="高新认定", key_fields=("证书编号", "资质类别"), date_fields=("颁证日期", "截止日期"))
     metrics = sample.get("metrics") or []
     report = _assemble(subject, core, metrics, dry_run=True)
+    if include_subsidiaries:
+        parent_cnt = sum(len(report["core_analysis"].get(k) or []) for k in ("enterprise_records", "license_records", "hitech_records", "honor_records", "pollution_records"))
+        report["core_analysis"]["subsidiary_aggregation"] = {
+            "triggered": True,
+            "trigger_reason": "已开启核心运营子公司资质补充采集（演练样例）",
+            "parent_entity": str(subject.get("enterprise") or raw),
+            "parent_cert_count": parent_cnt,
+            "subsidiary_cert_count": 0,
+            "subsidiaries": [],
+            "dedup_note": "母公司本级与核心运营主体证书按「所属主体」分列，不跨主体直接替代投标资格。",
+        }
     report["core_analysis"]["qual_forensics"] = analyze_qual_forensics(
         report["core_analysis"],
         cross_probe={"probed": True, "bid_total": 0, "penalty_count": 0, "serious_count": 0} if deep_probe else None,
@@ -847,6 +886,7 @@ def build_dry_run_payload(raw: str, keyword_type: str, *, include_extended: bool
     report["data_source"]["enabled_modules"] = {
         "extended_enabled": bool(include_extended),
         "deep_probe_enabled": bool(deep_probe),
+        "include_subsidiaries": bool(include_subsidiaries),
     }
     return synthesize_qual_conclusions(report)
 
@@ -935,6 +975,7 @@ def build_payload(
     include_extended: bool = False,
     deep_probe: bool = False,
     probe_top: int = 10,
+    include_subsidiaries: bool = False,
 ) -> Dict[str, Any]:
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages 必须为正整数")
@@ -968,12 +1009,132 @@ def build_payload(
     subject = build_subject(raw, resolved, keyword_type)
     core = build_core_analysis(profile, honor, enterprise_q, license_p, hitech)
     if include_extended and pollution_raw is not None and not _is_api_error(pollution_raw):
-        core["pollution_records"] = [r for r in _first_list(pollution_raw) if isinstance(r, dict) and _has_evidence(r)]
+        core["pollution_records"] = [
+            {**r, "所属主体": "母公司本级"}
+            for r in _first_list(pollution_raw)
+            if isinstance(r, dict) and _has_evidence(r)
+        ]
+
+    parent_cert_count = sum(
+        len(core.get(k) or [])
+        for k in ("enterprise_records", "license_records", "hitech_records", "honor_records", "pollution_records")
+    )
+    sub_agg: Dict[str, Any] = {
+        "triggered": False,
+        "trigger_reason": "",
+        "parent_entity": enterprise,
+        "parent_cert_count": parent_cert_count,
+        "subsidiary_cert_count": 0,
+        "subsidiaries": [],
+        "dedup_note": "母公司本级与核心运营主体证书按「所属主体」独立分列，招投标资格审查以实际投标主体持证为准。",
+    }
+    # Auto-trigger when parent certs <= 2 (and deep_probe enabled) or explicit --include-subsidiaries
+    if include_subsidiaries or (deep_probe and parent_cert_count <= 2):
+        brand_root = _extract_brand_root(enterprise)
+        if 2 <= len(brand_root) <= 6:
+            fres = _safe_call(T_FUZZY, {"matchKeyword": brand_root, "pageIndex": 1, "pageSize": 15})
+            op_kws = ("通讯", "技术", "制造", "电子", "汽车", "医疗", "能源", "工程", "软件", "实业", "生物", "制药", "电池", "终端", "智能", "科技", "信息", "网络")
+            cand_names: List[str] = []
+            for it in _first_list(fres):
+                if not isinstance(it, dict):
+                    continue
+                nm = str(it.get("name") or "").strip()
+                st_txt = str(it.get("operStatus") or "")
+                if not nm or nm == enterprise or brand_root not in nm:
+                    continue
+                if any(bad in st_txt for bad in ("注销", "吊销", "撤销")):
+                    continue
+                cand_names.append(nm)
+            cand_names = sorted(
+                list(dict.fromkeys(cand_names)),
+                key=lambda n: (0 if any(k in n for k in op_kws) else 1, len(n)),
+            )[:6]
+
+            scored_subs: List[tuple[int, str, Dict[str, Any]]] = []
+            for sname in cand_names:
+                sp = _safe_call(T_PROFILE, {"matchKeyword": sname, "keywordType": "name"})
+                if isinstance(sp, dict) and not _is_api_error(sp):
+                    cnt = _int(sp.get("certCount") or sp.get("qualificationCount") or sp.get("total")) or 0
+                    if cnt > 0 or sp.get("certTypes"):
+                        scored_subs.append((cnt, sname, sp))
+            scored_subs.sort(key=lambda x: x[0], reverse=True)
+            selected_subs = scored_subs[:3]
+            if not selected_subs and include_subsidiaries and cand_names:
+                selected_subs = [(0, n, {}) for n in cand_names[:2]]
+
+            agg_sub_rows: List[Dict[str, Any]] = []
+            sub_certs_added = 0
+            for prof_cnt, sname, sp in selected_subs:
+                smk = {"matchKeyword": sname, "keywordType": "name"}
+                s_ent = _safe_call(T_ENTERPRISE, {**smk, "pageIndex": 1, "pageSize": min(page_size, 10)})
+                s_lic = _safe_call(T_LICENSE, {**smk, "pageIndex": 1, "pageSize": min(page_size, 20)})
+                s_ht = _safe_call(T_HITECH, {**smk, "pageIndex": 1, "pageSize": min(page_size, 20)})
+                s_hon = _safe_call(T_HONOR, smk)
+
+                s_ent, aud1 = clean_qual_payload(s_ent, dataset=f"子公司企业资质({sname})", key_fields=("qualificationType", "publishDate", "publishDept"), date_fields=("publishDate", "endDate"))
+                s_lic, aud2 = clean_qual_payload(s_lic, dataset=f"子公司行政许可({sname})", key_fields=("licenseName", "documentNo", "authority"), date_fields=("beginDate", "endDate", "validFrom", "validTo"))
+                s_ht, aud3 = clean_qual_payload(s_ht, dataset=f"子公司高新认定({sname})", key_fields=("certNo", "certificateNo", "qualificationType"), date_fields=("publishDate", "endDate", "certDate"))
+                hygiene_audits.extend([aud1, aud2, aud3])
+
+                r_ent = _build_enterprise_rows(s_ent, entity_group=sname)
+                r_lic = _build_license_rows(s_lic, entity_group=sname)
+                r_ht = _build_hitech_rows(s_ht, entity_group=sname)
+                r_hon = _build_honor_rows(s_hon, entity_group=sname)
+                r_pol: List[Dict[str, Any]] = []
+                if include_extended and T_POLLUTION in _available_tool_names():
+                    s_pol = _safe_call(T_POLLUTION, {**smk, "pageIndex": 1, "pageSize": min(page_size, 10)})
+                    if not _is_api_error(s_pol):
+                        s_pol, aud4 = clean_qual_payload(s_pol, dataset=f"子公司排污许可({sname})", key_fields=("certNo", "certificateNo", "certName"), date_fields=("beginDate", "endDate", "publishDate"))
+                        hygiene_audits.append(aud4)
+                        r_pol = [{**r, "所属主体": sname} for r in _first_list(s_pol) if isinstance(r, dict) and _has_evidence(r)]
+
+                added_n = len(r_ent) + len(r_lic) + len(r_ht) + len(r_hon) + len(r_pol)
+                if added_n > 0:
+                    core["enterprise_records"].extend(r_ent)
+                    core["license_records"].extend(r_lic)
+                    core["hitech_records"].extend(r_ht)
+                    core["honor_records"].extend(r_hon)
+                    if r_pol:
+                        core.setdefault("pollution_records", []).extend(r_pol)
+                    sub_certs_added += added_n
+                    agg_sub_rows.append({
+                        "entity": sname,
+                        "relation": "同品牌核心运营主体（独立口径）",
+                        "profile_cert_count": prof_cnt if prof_cnt > 0 else "-",
+                        "fetched_total": added_n,
+                        "enterprise_count": len(r_ent),
+                        "license_count": len(r_lic),
+                        "hitech_count": len(r_ht),
+                        "honor_count": len(r_hon),
+                        "pollution_count": len(r_pol),
+                    })
+            if agg_sub_rows:
+                sub_agg = {
+                    "triggered": True,
+                    "trigger_reason": (
+                        "已开启核心运营子公司资质补充采集"
+                        if include_subsidiaries
+                        else f"母公司本级仅检出 {parent_cert_count} 项资质证照，自动补充采集 {len(agg_sub_rows)} 家核心运营主体资质记录"
+                    ),
+                    "parent_entity": enterprise,
+                    "parent_cert_count": parent_cert_count,
+                    "subsidiary_cert_count": sub_certs_added,
+                    "subsidiaries": agg_sub_rows,
+                    "dedup_note": "母公司本级与核心运营主体证书按「所属主体」独立分列，招投标资格审查以实际投标主体持证为准。",
+                }
+                core["subsidiary_aggregation"] = sub_agg
+
     metrics = build_metrics(
         profile if isinstance(profile, dict) else {},
         honor, enterprise_q, license_p, hitech, core,
     )
     _derive_core_metrics(metrics, core if isinstance(core, dict) else {})
+    if sub_agg.get("triggered"):
+        metrics.append({
+            "label": "运营主体补采证照",
+            "value": f"{sub_agg['subsidiary_cert_count']} 项",
+            "hint": f"涉及 {len(sub_agg['subsidiaries'])} 家核心运营主体（独立口径分列，不与母公司混同）",
+        })
     # --- Enterprise profile enrichment (from fuzzy_search) ---
     _enrich_metrics_with_profile(metrics, resolved.get("record") if isinstance(resolved, dict) else None)
     report = _assemble(subject, core, metrics, dry_run=False)
@@ -992,8 +1153,10 @@ def build_payload(
     report["data_source"]["enabled_modules"] = {
         "extended_enabled": bool(include_extended),
         "deep_probe_enabled": bool(deep_probe),
+        "include_subsidiaries": bool(include_subsidiaries or sub_agg.get("triggered")),
     }
-    return attach_pagination(report, paginated_map)
+    report = attach_pagination(report, paginated_map)
+    return synthesize_qual_conclusions(report)
 
 
 def _refresh_quality_report(report: Dict[str, Any]) -> Dict[str, Any]:
@@ -1150,8 +1313,9 @@ def main() -> None:
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
     parser.add_argument("--basic-only", action="store_true", help="仅调用基础资质接口，不探测排污许可证扩展接口（交付物中直接隐藏排污板块）")
-    parser.add_argument("--probe-top", type=int, default=10, help="L4跨招投标门槛与风控处罚穿透上限（默认10）")
-    parser.add_argument("--no-deep-probe", action="store_true", help="关闭L4跨招投标与风控吊销风险核验（交付物中直接隐藏L4板块）")
+    parser.add_argument("--probe-top", type=int, default=10, help="招投标门槛与处罚吊销核查上限（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="关闭招投标与风控吊销风险核验（交付物中直接隐藏对应板块）")
+    parser.add_argument("--include-subsidiaries", action="store_true", help="强制补充采集核心运营子公司资质证照（默认当母公司本级证照≤2项时自动触发）")
     parser.add_argument("--no-deliverables", action="store_true", help="跳过生成资质到期预警台账 Excel 与合规资质认证墙 HTML")
     args = parser.parse_args()
 
@@ -1162,11 +1326,18 @@ def main() -> None:
     ext_on = not args.basic_only
     deep_on = not args.no_deep_probe
     if args.dry_run:
-        payload = build_dry_run_payload(args.enterprise, args.keyword_type, include_extended=ext_on, deep_probe=deep_on)
+        payload = build_dry_run_payload(
+            args.enterprise,
+            args.keyword_type,
+            include_extended=ext_on,
+            deep_probe=deep_on,
+            include_subsidiaries=args.include_subsidiaries,
+        )
     else:
         payload = build_payload(
             args.enterprise, args.keyword_type, args.page_size, args.max_pages,
             include_extended=ext_on, deep_probe=deep_on, probe_top=max(0, args.probe_top),
+            include_subsidiaries=args.include_subsidiaries,
         )
 
     payload = prepare_draft(payload)

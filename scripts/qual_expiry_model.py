@@ -71,9 +71,10 @@ def build_qual_expiry_model(payload: Mapping[str, Any], *, dry_run: bool = False
 
     unified_certs: List[Dict[str, Any]] = []
 
-    def _add_cert(kind: str, name: Any, level_or_cls: Any, authority: Any, issue: Any, expire: Any, status: Any) -> None:
+    def _add_cert(kind: str, name: Any, level_or_cls: Any, authority: Any, issue: Any, expire: Any, status: Any, entity_group: Any = "母公司本级") -> None:
         exp_dt, days, alert = _expiry_classify(expire, status, as_of)
         unified_certs.append({
+            "entity_group": _s(entity_group, "母公司本级"),
             "kind": kind,
             "name": _s(name),
             "level": _s(level_or_cls),
@@ -87,15 +88,19 @@ def build_qual_expiry_model(payload: Mapping[str, Any], *, dry_run: bool = False
         })
 
     for r in ent:
-        _add_cert("企业资质", r.get("资质类型"), f"{_s(r.get('资质类别聚类'))} / {_s(r.get('资质级别'))}", r.get("发布单位"), r.get("发布日期"), r.get("截止日期") or r.get("有效期至"), "-")
+        _add_cert("企业资质", r.get("资质类型"), f"{_s(r.get('资质类别聚类'))} / {_s(r.get('资质级别'))}", r.get("发布单位"), r.get("发布日期"), r.get("截止日期") or r.get("有效期至"), "-", r.get("所属主体") or "母公司本级")
     for r in lic:
-        _add_cert("行政许可", r.get("许可事项"), r.get("决定文书号"), r.get("许可机关"), r.get("有效期自"), r.get("有效期至"), r.get("当前状态"))
+        _add_cert("行政许可", r.get("许可事项"), r.get("决定文书号"), r.get("许可机关"), r.get("有效期自"), r.get("有效期至"), r.get("当前状态"), r.get("所属主体") or "母公司本级")
     for r in hitech:
-        _add_cert("高新技术认证", f"{_s(r.get('资质类别'))} ({_s(r.get('证书编号'))})", r.get("资质类别"), r.get("发证机构"), r.get("颁证日期"), r.get("截止日期"), r.get("证书状态"))
+        _add_cert("高新技术认证", f"{_s(r.get('资质类别'))} ({_s(r.get('证书编号'))})", r.get("资质类别"), r.get("发证机构"), r.get("颁证日期"), r.get("截止日期"), r.get("证书状态"), r.get("所属主体") or "母公司本级")
     for r in honor:
-        _add_cert("荣誉资质", r.get("资质类型") or r.get("荣誉名称") or next(iter(r.values()), "-"), r.get("级别") or "-", r.get("发布单位") or "-", r.get("获证年份") or r.get("发布日期"), "-", "-")
+        _add_cert("荣誉资质", r.get("资质类型") or r.get("荣誉名称") or next((v for k, v in r.items() if k != "所属主体"), "-"), r.get("资质级别") or r.get("级别") or "-", r.get("认定机关") or r.get("发布单位") or "-", r.get("获证年份") or r.get("发布日期"), "-", "-", r.get("所属主体") or "母公司本级")
     for r in pollution:
-        _add_cert("排污许可证", r.get("certName") or r.get("qualificationType") or r.get("证照名称") or "排污许可证", r.get("certNo") or r.get("证书编号"), r.get("authority") or r.get("agency") or r.get("发证机关"), r.get("beginDate") or r.get("publishDate"), r.get("endDate") or r.get("截止日期"), r.get("status") or "-")
+        _add_cert("排污许可证", r.get("certName") or r.get("qualificationType") or r.get("证照名称") or "排污许可证", r.get("certNo") or r.get("证书编号"), r.get("authority") or r.get("agency") or r.get("发证机关"), r.get("beginDate") or r.get("publishDate"), r.get("endDate") or r.get("截止日期"), r.get("status") or "-", r.get("所属主体") or "母公司本级")
+
+    sub_agg = dict(core.get("subsidiary_aggregation") or {}) if isinstance(core.get("subsidiary_aggregation"), Mapping) else {}
+    parent_cert_cnt = sum(1 for c in unified_certs if c.get("entity_group") == "母公司本级")
+    sub_cert_cnt = len(unified_certs) - parent_cert_cnt
 
     counts = {
         "expired": sum(1 for c in unified_certs if c["alert_status"] == "已过期"),
@@ -112,6 +117,7 @@ def build_qual_expiry_model(payload: Mapping[str, Any], *, dry_run: bool = False
         "compliance_note": (
             "本表及资质墙按公开数据库实际返回字段整理；未返回截止日期的证书保持「未披露到期日」状态，不推定为过期/无效；"
             "公开资质记录不构成招投标资格、高新补贴资格或行政合规保证。"
+            + (f"（已按「所属主体」分列母公司本级 {parent_cert_cnt} 项与核心运营主体 {sub_cert_cnt} 项，各主体持证独立核算。）" if sub_agg.get("triggered") else "")
         ),
         "cert_profile": cert_profile,
         "category_dist": category_dist,
@@ -124,5 +130,8 @@ def build_qual_expiry_model(payload: Mapping[str, Any], *, dry_run: bool = False
         "honor_records": honor,
         "pollution_records": pollution,
         "unified_certs": unified_certs,
+        "parent_cert_count": parent_cert_cnt,
+        "subsidiary_cert_count": sub_cert_cnt,
+        "subsidiary_aggregation": sub_agg,
         "expiry_counts": counts,
     }

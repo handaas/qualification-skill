@@ -180,12 +180,29 @@ def build_qual_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     ws1.cell(r, 1, "一、资质到期状态实时统计（连接 Sheet2 动态日期公式）").font = _SEC_FONT
     r += 1
     alert_summary = [
-        ["纳管证书记录数", f"=COUNTA('全量证书到期预警台账'!B{c_start}:B{c_end})" if certs else 0, "有效证书数", f"=COUNTIF('全量证书到期预警台账'!I{c_start}:I{c_end},\"有效\")" if certs else 0],
-        ["90天内临期预警", f"=COUNTIF('全量证书到期预警台账'!I{c_start}:I{c_end},\"90天内临期\")" if certs else 0, "已过期证书数", f"=COUNTIF('全量证书到期预警台账'!I{c_start}:I{c_end},\"已过期\")" if certs else 0],
-        ["未披露到期日(待原件核)", f"=COUNTIF('全量证书到期预警台账'!I{c_start}:I{c_end},\"未披露到期日\")" if certs else 0, "计算基准日", model.get("as_of")],
+        ["纳管证书记录数", f"=COUNTA('全量证书到期预警台账'!C{c_start}:C{c_end})" if certs else 0, "有效证书数", f"=COUNTIF('全量证书到期预警台账'!J{c_start}:J{c_end},\"有效\")" if certs else 0],
+        ["90天内临期预警", f"=COUNTIF('全量证书到期预警台账'!J{c_start}:J{c_end},\"90天内临期\")" if certs else 0, "已过期证书数", f"=COUNTIF('全量证书到期预警台账'!J{c_start}:J{c_end},\"已过期\")" if certs else 0],
+        ["未披露到期日(待原件核)", f"=COUNTIF('全量证书到期预警台账'!J{c_start}:J{c_end},\"未披露到期日\")" if certs else 0, "计算基准日", model.get("as_of")],
     ]
     r = _table(ws1, r, ["预警口径", "公式/计数", "预警口径", "公式/值"], alert_summary, [26, 28, 26, 28], center_cols={2, 4})
-    ws1.cell(r, 1, "二、资质证书概况（上游接口原值）").font = _SEC_FONT
+    sub_agg = model.get("subsidiary_aggregation") if isinstance(model.get("subsidiary_aggregation"), Mapping) else {}
+    if sub_agg.get("triggered"):
+        ws1.cell(r, 1, "二、集团母公司与核心运营主体资质分布对照（独立口径）").font = _SEC_FONT
+        r += 1
+        sub_ov = [
+            ["母公司本级", sub_agg.get("parent_entity") or model["subject_name"], f"{sub_agg.get('parent_cert_count', 0)} 项", "查询主体本级公开持证"]
+        ] + [
+            [
+                "核心运营主体",
+                str(x.get("entity") or "-"),
+                f"{x.get('fetched_total', 0)} 项（企业资质 {x.get('enterprise_count', 0)} / 许可 {x.get('license_count', 0)} / 高新 {x.get('hitech_count', 0)} / 荣誉 {x.get('honor_count', 0)}）",
+                str(x.get("relation") or "独立主体持证，不直接替代母公司投标资格"),
+            ]
+            for x in (sub_agg.get("subsidiaries") or [])
+            if isinstance(x, Mapping)
+        ]
+        r = _table(ws1, r, ["层级标注", "主体全称", "归集证照构成", "口径说明"], sub_ov, [16, 30, 34, 34], wrap_cols={2, 3, 4}, center_cols={1})
+    ws1.cell(r, 1, ("三、" if sub_agg.get("triggered") else "二、") + "资质证书概况（公开数据原值）").font = _SEC_FONT
     r += 1
     prof_rows = [[k, v] for k, v in (model.get("cert_profile") or {}).items()]
     _table(ws1, r, ["概况字段", "内容"], prof_rows, [26, 56], wrap_cols={2})
@@ -193,7 +210,7 @@ def build_qual_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
 
     # Sheet 2: 全量证书到期预警台账
     ws2 = wb.create_sheet("全量证书到期预警台账")
-    r = _banner(ws2, 9, f"{model['subject_name']} · 全量资质许可与证书到期动态追踪表", "G/H/I 列使用 Excel 日期公式实时预警；缺失到期日的条目保留「未披露到期日」，不推断失效。")
+    r = _banner(ws2, 10, f"{model['subject_name']} · 全量资质许可与证书到期动态追踪表", "A 列区分母公司本级与核心运营主体；H/I/J 列使用 Excel 日期公式实时预警；缺失到期日保留「未披露到期日」。")
     cert_rows: List[List[Any]] = []
     for idx, c in enumerate(certs):
         rr = c_start + idx
@@ -203,26 +220,27 @@ def build_qual_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
         elif c.get("expire_date") not in (None, "", "-"):
             exp_val = str(c["expire_date"])
         cert_rows.append([
+            c.get("entity_group") or "母公司本级",
             c.get("kind"),
             c.get("name"),
             c.get("level"),
             c.get("authority"),
             c.get("issue_date"),
             exp_val,
-            f'=IF(ISNUMBER(F{rr}),F{rr}-TODAY(),"未披露")',
+            f'=IF(ISNUMBER(G{rr}),G{rr}-TODAY(),"未披露")',
             c.get("raw_status"),
-            f'=IF(ISNUMBER(G{rr}),IF(G{rr}<0,"已过期",IF(G{rr}<=90,"90天内临期","有效")),"未披露到期日")',
+            f'=IF(ISNUMBER(H{rr}),IF(H{rr}<0,"已过期",IF(H{rr}<=90,"90天内临期","有效")),"未披露到期日")',
         ])
-    _table(ws2, r, ["证书大类", "资质/许可名称", "级别/类别", "发证/发布机关", "颁证/发布日期", "有效期至", "剩余天数", "原始状态", "动态预警结论"], cert_rows, [16, 30, 22, 26, 14, 14, 14, 16, 18], wrap_cols={2, 3, 4}, center_cols={1, 5, 6, 7, 9}, status_col=9)
+    _table(ws2, r, ["所属主体", "证书大类", "资质/许可名称", "级别/类别", "发证/发布机关", "颁证/发布日期", "有效期至", "剩余天数", "原始状态", "动态预警结论"], cert_rows, [24, 15, 30, 22, 26, 14, 14, 14, 16, 18], wrap_cols={1, 3, 4, 5}, center_cols={2, 6, 7, 8, 10}, status_col=10)
     ws2.freeze_panes = "A5"
 
     # Sheet 3: 企业资质与高新领域矩阵
     ws3 = wb.create_sheet("企业资质与高新领域矩阵")
-    r = _banner(ws3, 6, f"{model['subject_name']} · 企业资质、高新技术领域及获证年度趋势", "按上游接口原样呈现。")
+    r = _banner(ws3, 7, f"{model['subject_name']} · 企业资质、高新技术领域及获证年度趋势", "按公开数据原样分主体呈现。")
     ws3.cell(r, 1, "一、企业资质明细").font = _SEC_FONT
     r += 1
-    ent_rows = [[x.get("资质类型"), x.get("资质类别聚类"), x.get("资质级别"), x.get("发布单位"), x.get("发布日期"), x.get("获证年度")] for x in (model.get("enterprise_records") or [])]
-    r = _table(ws3, r, ["资质类型", "类别聚类", "资质级别", "发布单位", "发布日期", "获证年度"], ent_rows, [28, 22, 14, 30, 14, 12], wrap_cols={1, 4}, center_cols={3, 5, 6})
+    ent_rows = [[x.get("所属主体") or "母公司本级", x.get("资质类型"), x.get("资质类别聚类"), x.get("资质级别"), x.get("发布单位"), x.get("发布日期"), x.get("获证年度")] for x in (model.get("enterprise_records") or [])]
+    r = _table(ws3, r, ["所属主体", "资质类型", "类别聚类", "资质级别", "发布单位", "发布日期", "获证年度"], ent_rows, [24, 28, 22, 14, 28, 14, 12], wrap_cols={1, 2, 5}, center_cols={4, 6, 7})
     ws3.cell(r, 1, "二、高新技术领域覆盖频次").font = _SEC_FONT
     r += 1
     hi_rows = [[x.get("高新技术领域"), x.get("覆盖次数")] for x in (model.get("hitech_industry") or [])]
@@ -231,37 +249,38 @@ def build_qual_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
 
     # Sheet 4: 行政许可与扩展/高新荣誉（关闭 --basic-only 时彻底隐藏排污许可证口径）
     ws4 = wb.create_sheet("行政许可与排污许可证" if ext_on else "行政许可与高新荣誉")
-    sub4 = "涵盖 qualification_bigdata_pollution_permit 扩展排污许可记录。" if ext_on else "汇总行政许可、高新技术企业认定与荣誉资质明细。"
-    r = _banner(ws4, 6, f"{model['subject_name']} · 行政许可、高新认定" + ("及排污许可证明细" if ext_on else "与荣誉明细"), sub4)
+    sub4 = "涵盖排污许可、行政许可、高新认定与荣誉资质明细，按所属主体独立标注。" if ext_on else "汇总行政许可、高新技术企业认定与荣誉资质明细，按所属主体独立标注。"
+    r = _banner(ws4, 7, f"{model['subject_name']} · 行政许可、高新认定" + ("及排污许可证明细" if ext_on else "与荣誉明细"), sub4)
     ws4.cell(r, 1, "一、行政许可记录").font = _SEC_FONT
     r += 1
-    lic_rows = [[x.get("许可事项"), x.get("决定文书号"), x.get("许可机关"), x.get("当前状态"), x.get("有效期自"), x.get("有效期至")] for x in (model.get("license_records") or [])]
-    r = _table(ws4, r, ["许可事项", "决定文书号", "许可机关", "当前状态", "有效期自", "有效期至"], lic_rows, [32, 22, 26, 14, 14, 14], wrap_cols={1, 3}, center_cols={4, 5, 6}, prune_empty=True)
+    lic_rows = [[x.get("所属主体") or "母公司本级", x.get("许可事项"), x.get("决定文书号"), x.get("许可机关"), x.get("当前状态"), x.get("有效期自"), x.get("有效期至")] for x in (model.get("license_records") or [])]
+    r = _table(ws4, r, ["所属主体", "许可事项", "决定文书号", "许可机关", "当前状态", "有效期自", "有效期至"], lic_rows, [24, 30, 22, 24, 14, 14, 14], wrap_cols={1, 2, 4}, center_cols={5, 6, 7}, prune_empty=True)
     ws4.cell(r, 1, "二、排污许可证与高新/荣誉明细" if ext_on else "二、高新认定与荣誉资质明细").font = _SEC_FONT
     r += 1
     extra_rows: List[List[Any]] = []
     if ext_on:
         for x in (model.get("pollution_records") or []):
-            extra_rows.append(["排污许可证", x.get("certName") or x.get("qualificationType") or "排污许可证", x.get("certNo") or x.get("certificateNo") or "-", x.get("agency") or x.get("authority") or "-", x.get("beginDate") or x.get("publishDate") or "-", x.get("endDate") or "-"])
+            extra_rows.append([x.get("所属主体") or "母公司本级", "排污许可证", x.get("certName") or x.get("qualificationType") or "排污许可证", x.get("certNo") or x.get("certificateNo") or "-", x.get("agency") or x.get("authority") or "-", x.get("beginDate") or x.get("publishDate") or "-", x.get("endDate") or "-"])
     for x in (model.get("hitech_records") or []):
-        extra_rows.append(["高新认定", x.get("资质类别"), x.get("证书编号"), x.get("发证机构"), x.get("颁证日期"), x.get("截止日期")])
+        extra_rows.append([x.get("所属主体") or "母公司本级", "高新认定", x.get("资质类别"), x.get("证书编号"), x.get("发证机构"), x.get("颁证日期"), x.get("截止日期")])
     for x in (model.get("honor_records") or []):
         extra_rows.append([
+            x.get("所属主体") or "母公司本级",
             "荣誉资质",
-            x.get("资质类型") or next(iter(x.values()), "-"),
+            x.get("资质类型") or next((v for k, v in x.items() if k != "所属主体"), "-"),
             x.get("资质级别") or x.get("级别") or "-",
             x.get("认定机关") or x.get("发布单位") or "-",
             x.get("发布日期") or x.get("获证年份") or "-",
             x.get("有效期") or "-",
         ])
-    _table(ws4, r, ["类别", "证书名称", "证书编号/级别", "发证机构", "生效/发布日", "截止日期"], extra_rows, [16, 30, 22, 28, 14, 14], wrap_cols={2, 4}, center_cols={1, 5, 6}, prune_empty=True)
+    _table(ws4, r, ["所属主体", "类别", "证书名称", "证书编号/级别", "发证机构", "生效/发布日", "截止日期"], extra_rows, [24, 14, 28, 22, 26, 14, 14], wrap_cols={1, 3, 5}, center_cols={2, 6, 7}, prune_empty=True)
     ws4.freeze_panes = "A5"
 
-    # Sheet 5: 资质到期穿透与跨源核验（关闭 --no-deep-probe 时隐藏 L4 表）
+    # Sheet 5: 资质到期穿透与多维核验（关闭 --no-deep-probe 时隐藏关联核验表）
     findings = [f for f in (forensics.get("findings") or []) if isinstance(f, Mapping)]
     cross_rows = [c for c in (forensics.get("cross_verifications") or []) if isinstance(c, Mapping)] if deep_on else []
     if findings or cross_rows:
-        ws5 = wb.create_sheet("资质穿透与跨源核验" if deep_on else "资质到期深度研判")
+        ws5 = wb.create_sheet("资质穿透与合规核验" if deep_on else "资质到期深度研判")
         r5 = _banner(ws5, 5, f"{model['subject_name']} · 资质续办风险与合规穿透", "基于清洗后证照台账评估到期悬崖与获证活跃度" + ("，并联动招投标与处罚穿透" if deep_on else ""))
         ws5.cell(r5, 1, "核心续办与合规研判信号").font = _SEC_FONT
         r5 = _table(

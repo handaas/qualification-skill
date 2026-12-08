@@ -75,12 +75,37 @@ def render_qual_wall_html(payload: Mapping[str, Any]) -> str:
         )
     charts_html = f'<div class="chart-grid">{"".join(charts)}</div>'
 
+    sub_agg = model.get("subsidiary_aggregation") if isinstance(model.get("subsidiary_aggregation"), Mapping) else {}
+    sub_agg_html = ""
+    if sub_agg.get("triggered"):
+        sub_list = [x for x in (sub_agg.get("subsidiaries") or []) if isinstance(x, Mapping)]
+        p_row = (
+            f'<tr><td><span class="badge">母公司本级</span></td>'
+            f'<td><strong>{_esc(sub_agg.get("parent_entity") or model.get("subject_name"))}</strong></td>'
+            f'<td>{_esc(sub_agg.get("parent_cert_count", 0))} 项</td><td>查询主体本级持证</td></tr>'
+        )
+        s_rows = "".join(
+            f'<tr><td><span class="badge" style="background:var(--amber-bg);color:var(--amber-fg);">核心运营主体</span></td>'
+            f'<td><strong>{_esc(x.get("entity"))}</strong></td>'
+            f'<td>{_esc(x.get("fetched_total", 0))} 项（企业资质 {_esc(x.get("enterprise_count", 0))} / 许可 {_esc(x.get("license_count", 0))} / 高新 {_esc(x.get("hitech_count", 0))} / 荣誉 {_esc(x.get("honor_count", 0))}）</td>'
+            f'<td>{_esc(x.get("relation"))}</td></tr>'
+            for x in sub_list
+        )
+        sub_agg_html = (
+            '<section class="card"><div class="panel-title">集团母公司与核心运营主体资质分布对照（按所属主体分列）</div>'
+            f'<div style="font-size:12px;color:var(--muted);margin-bottom:8px;">{_esc(sub_agg.get("trigger_reason"))}；{_esc(sub_agg.get("dedup_note"))}</div>'
+            '<table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--navy);color:#fff;"><th style="padding:7px;text-align:left;">层级标注</th><th style="padding:7px;text-align:left;">所属主体</th><th style="padding:7px;text-align:left;">归集证照构成</th><th style="padding:7px;text-align:left;">口径说明</th></tr></thead>'
+            f'<tbody>{p_row}{s_rows}</tbody></table></section>'
+        )
+
+    entities_opt = list(dict.fromkeys(str(c.get("entity_group") or "母公司本级") for c in certs))
     kinds_opt = sorted({str(c.get("kind") or "") for c in certs if c.get("kind")})
     alerts_opt = sorted({str(c.get("alert_status") or "") for c in certs if c.get("alert_status")})
     cards_html = "".join(
         f'<div class="qcard {"q-red" if "过期" in str(c.get("alert_status")) else ("q-amb" if "临期" in str(c.get("alert_status")) else ("q-ok" if c.get("alert_status") == "有效" else ""))}">'
-        f'<div class="qtop"><span class="badge">{_esc(c.get("kind"))}</span><span class="st">{_esc(c.get("alert_status"))}</span></div>'
+        f'<div class="qtop"><span class="badge">{_esc(c.get("kind"))}</span><span class="badge" style="{"background:var(--amber-bg);color:var(--amber-fg);" if str(c.get("entity_group") or "母公司本级") != "母公司本级" else ""}">{_esc(c.get("entity_group") or "母公司本级")}</span><span class="st">{_esc(c.get("alert_status"))}</span></div>'
         f'<div class="qname">{_esc(c.get("name"))}</div>'
+        f'<div class="qmeta">所属主体：{_esc(c.get("entity_group") or "母公司本级")}</div>'
         f'<div class="qmeta">发证机关：{_esc(c.get("authority"))}</div>'
         f'<div class="qmeta">级别/文号：{_esc(c.get("level"))}</div>'
         f'<div class="qmeta">发布：{_esc(c.get("issue_date"))} ｜ 截止：{_esc(c.get("expire_date"))}</div>'
@@ -179,13 +204,15 @@ select,input{{padding:6px 9px;border:1px solid var(--border);border-radius:6px;b
     <div class="kpi"><div class="kl">未披露到期日(待原件核)</div><div class="kv">{ec.get('unknown_date', 0)}</div></div>
   </section>
   {charts_html}
+  {sub_agg_html}
   {forensics_html}
   <section class="card">
     <div class="panel-title">企业资质证书认证墙（<span id="wCnt">{len(certs)}</span> 项）</div>
     <div class="filter-bar">
+      <div class="fgroup"><label>所属主体</label><select id="fEnt"><option value="">全部主体</option>{"".join(f"<option value='{_esc(e)}'>{_esc(e)}</option>" for e in entities_opt)}</select></div>
       <div class="fgroup"><label>证照大类</label><select id="fKind"><option value="">全部大类</option>{"".join(f"<option value='{_esc(k)}'>{_esc(k)}</option>" for k in kinds_opt)}</select></div>
       <div class="fgroup"><label>到期状态</label><select id="fAlert"><option value="">全部状态</option>{"".join(f"<option value='{_esc(a)}'>{_esc(a)}</option>" for a in alerts_opt)}</select></div>
-      <div class="fgroup" style="flex:1;"><label>证照/发证机关检索</label><input id="fKw" type="text" placeholder="{_esc(kw_placeholder)}"></div>
+      <div class="fgroup" style="flex:1;"><label>证照/主体/发证机关检索</label><input id="fKw" type="text" placeholder="{_esc(kw_placeholder)}"></div>
     </div>
     <div class="wall" id="qualWall">{cards_html}</div>
   </section>
@@ -193,27 +220,31 @@ select,input{{padding:6px 9px;border:1px solid var(--border);border-radius:6px;b
 <script>
 const QUAL_DATA = {cert_json};
 (function(){{
-  const fKind=document.getElementById('fKind'), fAlert=document.getElementById('fAlert'), fKw=document.getElementById('fKw'), wall=document.getElementById('qualWall');
+  const fEnt=document.getElementById('fEnt'), fKind=document.getElementById('fKind'), fAlert=document.getElementById('fAlert'), fKw=document.getElementById('fKw'), wall=document.getElementById('qualWall');
   function esc(s){{return String(s??'').replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));}}
   function render(){{
-    const kd=fKind.value, al=fAlert.value, kw=fKw.value.trim().toLowerCase();
+    const ent=fEnt?fEnt.value:'', kd=fKind.value, al=fAlert.value, kw=fKw.value.trim().toLowerCase();
     const rows=QUAL_DATA.certs.filter(c=>{{
+      const eg=c.entity_group||'母公司本级';
+      if(ent && eg!==ent) return false;
       if(kd && c.kind!==kd) return false;
       if(al && c.alert_status!==al) return false;
-      if(kw && !(c.name+' '+c.authority+' '+c.level).toLowerCase().includes(kw)) return false;
+      if(kw && !(eg+' '+c.name+' '+c.authority+' '+c.level).toLowerCase().includes(kw)) return false;
       return true;
     }});
     document.getElementById('wCnt').textContent=rows.length;
     wall.innerHTML=rows.length ? rows.map(c=>{{
+      const eg=c.entity_group||'母公司本级';
       const cls=c.alert_status.includes('过期')?'q-red':(c.alert_status.includes('临期')?'q-amb':(c.alert_status==='有效'?'q-ok':''));
-      return '<div class="qcard '+cls+'"><div class="qtop"><span class="badge">'+esc(c.kind)+'</span><span class="st">'+esc(c.alert_status)+'</span></div><div class="qname">'+esc(c.name)+'</div><div class="qmeta">发证机关：'+esc(c.authority)+'</div><div class="qmeta">级别/文号：'+esc(c.level)+'</div><div class="qmeta">发布：'+esc(c.issue_date)+' ｜ 截止：'+esc(c.expire_date)+'</div></div>';
+      const entStyle=eg!=='母公司本级'?' style="background:var(--amber-bg);color:var(--amber-fg);"':'';
+      return '<div class="qcard '+cls+'"><div class="qtop"><span class="badge">'+esc(c.kind)+'</span><span class="badge"'+entStyle+'>'+esc(eg)+'</span><span class="st">'+esc(c.alert_status)+'</span></div><div class="qname">'+esc(c.name)+'</div><div class="qmeta">所属主体：'+esc(eg)+'</div><div class="qmeta">发证机关：'+esc(c.authority)+'</div><div class="qmeta">级别/文号：'+esc(c.level)+'</div><div class="qmeta">发布：'+esc(c.issue_date)+' ｜ 截止：'+esc(c.expire_date)+'</div></div>';
     }}).join('') : '<div style="color:#64748b;">当前筛选条件下无资质证书。</div>';
   }}
-  fKind.addEventListener('input',render); fAlert.addEventListener('input',render); fKw.addEventListener('input',render);
+  if(fEnt) fEnt.addEventListener('input',render); fKind.addEventListener('input',render); fAlert.addEventListener('input',render); fKw.addEventListener('input',render);
   document.getElementById('btnTheme').onclick=()=>document.body.classList.toggle('theme-dark');
   document.getElementById('btnCsv').onclick=()=>{{
-    const head=['证书大类','证书名称','级别/文号','发证机关','发布日期','截止日期','预警状态'];
-    const lines=[head.join(',')].concat(QUAL_DATA.certs.map(c=>[c.kind,c.name,c.level,c.authority,c.issue_date,c.expire_date,c.alert_status].map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')));
+    const head=['所属主体','证书大类','证书名称','级别/文号','发证机关','发布日期','截止日期','预警状态'];
+    const lines=[head.join(',')].concat(QUAL_DATA.certs.map(c=>[c.entity_group||'母公司本级',c.kind,c.name,c.level,c.authority,c.issue_date,c.expire_date,c.alert_status].map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')));
     const blob=new Blob(['\\uFEFF'+lines.join('\\n')],{{type:'text/csv;charset=utf-8;'}});
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=(QUAL_DATA.subject||'企业')+'_资质到期预警台账.csv'; a.click();
   }};

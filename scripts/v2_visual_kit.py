@@ -17,7 +17,7 @@ DOMAIN_REF_BASIS = '国家认监委质量体系认证、各行业主管部门行
 BRIEF_PREFIX = '资质预警速报'
 LAYOUT_MODE = 'standard'
 
-DOMAIN_GLOSSARY: List[Tuple[str, str]] = [('资质到期悬崖', '集中梳理未来 90/180 天内即将到期的核心许可与认证，避免证照衔接断档影响投标或生产。'), ('强制许可 vs 荣誉背书', '严格区分业务准入必需的法定行政许可（如施工资质、排污许可、医疗器械证）与加分项荣誉称号。'), ('高企与专精特新锚点', '核验高新技术企业证书编号、发证机构与有效期，作为研发实力与税收优惠资格的客观依据。'), ('重复与异常日期清洗', '自动合并同编号多条换证记录并标定历史过期证书，清晰呈现当前有效资质墙。'), ('L4 招投标门槛与吊销核验', '交叉对照行政处罚与资质吊销线索，核查是否存在影响行业准入资格的监管风险。'), ('换证公示延迟', '部分正在办理延续换证的资质在公开平台存在更新延迟，临期证照建议向主体索取最新受理回执。')]
+DOMAIN_GLOSSARY: List[Tuple[str, str]] = [('资质到期悬崖', '集中梳理未来 90/180 天内即将到期的核心许可与认证，避免证照衔接断档影响投标或生产。'), ('强制许可 vs 荣誉背书', '严格区分业务准入必需的法定行政许可（如施工资质、排污许可、医疗器械证）与加分项荣誉称号。'), ('高企与专精特新锚点', '核验高新技术企业证书编号、发证机构与有效期，作为研发实力与税收优惠资格的客观依据。'), ('重复与异常日期清洗', '自动合并同编号多条换证记录并标定历史过期证书，清晰呈现当前有效资质墙。'), ('招投标门槛与吊销核验', '交叉对照行政处罚与资质吊销线索，核查是否存在影响行业准入资格的监管风险。'), ('换证公示延迟', '部分正在办理延续换证的资质在公开平台存在更新延迟，临期证照建议向主体索取最新受理回执。')]
 
 _LEGACY_COPY_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
     (
@@ -132,7 +132,7 @@ _HL_PATTERN = re.compile(
     r"人工核实|原件核验|现场验厂|补充核查|签署CP|提前续证|专利FTO|供应商入库|技术标前置对接|联合体投标|备选二供|降本替代|精准破冰|扩样复核|重点跟进|对标突破"
     r")"
     r"|(?P<num>"
-    r"(?:CR\d|P[012](?:/P[012])?|L[1-4](?:\s*[–-]\s*L?[1-4])?|T[1-4]|Q[1-4]|Top\s*\d+)(?:\s*[≈约]\s*\d+(?:\.\d+)?%?)?"
+    r"(?<![A-Za-z0-9-])(?:CR\d|P[012](?:/P[012])?|L[1-4](?:\s*[–-]\s*L?[1-4])?|T[1-4]|Q[1-4]|Top\s*\d+)(?![A-Za-z0-9:])(?:\s*[≈约]\s*\d+(?:\.\d+)?%?)?"
     r"|\d{4}-\d{2}-\d{2}(?:\s*[至–-]\s*\d{4}-\d{2}-\d{2})?"
     r"|\d{4}\s*[–-]\s*\d{4}"
     r"|\d{4}\s*年"
@@ -585,7 +585,7 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
         '</div><span class="v2-badge">阅读说明与术语表</span></div>'
         f'<div class="bv-gloss-grid">{gloss_items}</div>'
         '</section>'
-        f'<footer class="v2-print-footer">{_esc(target)} · {_esc(DOMAIN_NAME)}（V2 旗舰出版级打印视图） · 生成日期 {_esc(gen_at)}</footer>'
+        f'<footer class="v2-print-footer">{_esc(target)} · {_esc(DOMAIN_NAME)}（A4 规范打印视图） · 生成日期 {_esc(gen_at)}</footer>'
     )
     return exec_html + cal_html + issues_html, bottom_html
 
@@ -705,7 +705,7 @@ def render_domain_brief_md(payload: Mapping[str, Any]) -> str:
     lines.extend([
         "",
         "---",
-        f"注：完整交互式筛选看板、矢量图表与可编辑 Office 台账请查看同目录 `.html` 旗舰看板、`.pdf` 与 `.xlsx`/`.docx`/`.pptx` 文件（生成日期：{str(ds.get('generated_at') or '')[:10] or '-'}）。",
+        f"注：完整交互式筛选看板、矢量图表与可编辑 Office 台账请查看同目录 `.html` 交互看板、`.pdf` 与 `.xlsx`/`.docx`/`.pptx` 文件（生成日期：{str(ds.get('generated_at') or '')[:10] or '-'}）。",
     ])
     return "\n".join(lines).rstrip() + "\n"
 
