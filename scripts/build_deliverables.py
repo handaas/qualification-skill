@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""V2 Step 2 — Compile data.json (+ optional ai_insights.json) into full flagship deliverables.
+"""V3 Step 2 — Compile data.json (+ optional ai_insights.json) into mode-specific final deliverables.
 
-Zero legacy report.html / report.md duplication, zero draft yellow banner.
-Produces:
-  1. Single Flagship Dual-Mode HTML (Interactive Board + Native A4 Print/PDF)
-  2. Domain-Native Office Deliverables (.xlsx / .docx / .pptx)
-  3. IM Decision Brief (.md)
-  4. Clean structured data.json
-  5. Optional Publication-Grade A4 PDF (`--pdf`)
+Mode-specific final deliverable matrix (`DELIVERABLE_MATRIX`) — ZERO .html / .md / .pdf anywhere:
+  - `compare`    : Word (.docx) + data.json (RETIRE .html / .xlsx / .md / .pdf)
+  - `compliance` : Word (.docx) + data.json (RETIRE .html / .xlsx / .md / .pdf)
+  - `standard`   : Word (.docx) + Excel (.xlsx) + data.json (RETIRE .html / .md / .pdf)
+
+Chart HTML/SVG is rendered strictly in memory solely to rasterize 2x Retina PNG figures
+into the Word deliverable so ZERO `.html` files ever land on disk.
+`--pdf` is retained as a harmless CLI compatibility no-op.
 Automatically executes `verify_gate.py` at completion.
 """
 from __future__ import annotations
@@ -22,14 +23,30 @@ import sys
 from typing import Any, Dict, List, Mapping, Optional
 
 from common import json_dumps, print_json
-from v2_visual_kit import (
-    BRIEF_PREFIX,
-    cockpit_html_to_pdf,
-    enhance_flagship_html,
-    render_domain_brief_md,
-    sanitize_scope_copy,
+from deliver_qual_scenarios import (
+    build_scenario_docx,
+    build_standard_qual_docx,
+    render_compare_cockpit_html,
+    render_compliance_cockpit_html,
 )
+from deliver_qual_wall import render_qual_wall_html
+from deliver_qual_workbook import build_qual_workbook
+from qual_expiry_model import build_qual_expiry_model
+from qual_scenarios import get_scenario_meta, resolve_scenario_mode
+from v2_visual_kit import sanitize_scope_copy
 from verify_gate import verify_directory
+
+
+DELIVERABLE_MATRIX: Dict[str, Dict[str, bool]] = {
+    "compare": {"emit_html": False, "emit_docx": True, "emit_xlsx": False, "emit_md": False, "emit_pdf": False},
+    "compliance": {"emit_html": False, "emit_docx": True, "emit_xlsx": False, "emit_md": False, "emit_pdf": False},
+    "standard": {"emit_html": False, "emit_docx": True, "emit_xlsx": True, "emit_md": False, "emit_pdf": False},
+}
+
+
+def get_deliverable_spec(mode: str) -> Dict[str, bool]:
+    key = str(mode or "standard").strip().lower()
+    return dict(DELIVERABLE_MATRIX.get(key, DELIVERABLE_MATRIX["standard"]))
 
 
 def _safe_filename(name: str) -> str:
@@ -37,8 +54,23 @@ def _safe_filename(name: str) -> str:
     return (cleaned or "企业分析")[:40]
 
 
+def _purge_stale_outputs(out_dir: pathlib.Path, keep_paths: set[pathlib.Path]) -> None:
+    resolved_keep = {p.resolve() for p in keep_paths}
+    for legacy_name in ("report.html", "report.md"):
+        leg = out_dir / legacy_name
+        if leg.is_file():
+            leg.unlink()
+    for ext in ("*.html", "*.md", "*.pdf", "*.pptx", "*.xlsx", "*.docx"):
+        for f in out_dir.glob(ext):
+            if f.is_file() and f.resolve() not in resolved_keep:
+                f.unlink()
+
+
 def _merge_ai_insights(payload: Dict[str, Any], insights: Mapping[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(payload)
+    if isinstance(insights, Mapping) and isinstance(insights.get("data_insights"), list) and insights.get("data_insights"):
+        out["data_insights"] = list(insights["data_insights"])
+        out["data_insights_source"] = "ai_override"
     ds = out.setdefault("data_source", {})
     exec_hl = insights.get("executive_highlights")
     if isinstance(exec_hl, list) and exec_hl:
@@ -58,7 +90,8 @@ def _scrub_user_copy(obj: Any, *, key: str = "") -> Any:
     if key in (
         "mcp_server", "mcp_servers", "server", "server_name", "server_dir",
         "tool", "tools", "analysis_mode", "keywordType", "schema_version",
-        "report_type", "domain", "kind", "path", "url",
+        "report_type", "domain", "kind", "path", "url", "scenario_mode",
+        "product_id", "certId", "punishId",
     ):
         return obj
     if key == "products" and isinstance(obj, list):
@@ -72,11 +105,17 @@ def _scrub_user_copy(obj: Any, *, key: str = "") -> Any:
     return obj
 
 
-def _clean_v2_bundle(payload: Mapping[str, Any]) -> Dict[str, Any]:
+def _clean_v3_bundle(payload: Mapping[str, Any]) -> Dict[str, Any]:
     out = _scrub_user_copy(copy.deepcopy(dict(payload)))
-    out["schema_version"] = "v2"
+    out["schema_version"] = "v3"
     ds = out.setdefault("data_source", {})
     ds.pop("semantic_review", None)
+    scen_mode = resolve_scenario_mode(out)
+    ds["scenario_mode"] = scen_mode
+    core = out.setdefault("core_analysis", {})
+    core["scenario_mode"] = scen_mode
+    if scen_mode == "standard" and "qual_expiry" not in core:
+        core["qual_expiry"] = build_qual_expiry_model(out, dry_run=bool(ds.get("dry_run")))
     for k in ("abstract", "summary"):
         if out.get(k):
             out[k] = sanitize_scope_copy(out[k])
@@ -94,72 +133,87 @@ def compile_deliverables(
     ai_insights: Optional[Mapping[str, Any]] = None,
     emit_pdf: bool = False,
 ) -> Dict[str, Any]:
+    _ = emit_pdf  # Retained as harmless CLI compatibility no-op under V3 (standalone .pdf retired)
+    _ndg_dir = str(pathlib.Path(__file__).resolve().parent)
+    if _ndg_dir not in sys.path:
+        sys.path.insert(0, _ndg_dir)
+    from no_data_guard import abort_if_no_data as _abort_if_no_data
+    _abort_if_no_data(payload, domain_slug="qualification-skill", domain_label="企业资质证照与合规")
+
     out_dir = pathlib.Path(output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    for legacy_name in ("report.html", "report.md"):
-        leg = out_dir / legacy_name
-        if leg.is_file():
-            leg.unlink()
+    _purge_stale_outputs(out_dir, set())
 
-    bundle = _clean_v2_bundle(payload)
+    bundle = _clean_v3_bundle(payload)
     if isinstance(ai_insights, Mapping) and ai_insights:
         bundle = _merge_ai_insights(bundle, ai_insights)
 
-    import compose_report as _domain_entry
-    deliverables = list(_domain_entry.generate_deliverables(bundle, out_dir) or [])
-    # Enhance generated domain HTML into V2 Flagship Dual-Mode HTML
-    for item in deliverables:
-        p = pathlib.Path(str(item.get("path") or ""))
-        if p.is_file() and p.suffix.lower() == ".html":
-            raw_html = p.read_text(encoding="utf-8")
-            p.write_text(enhance_flagship_html(raw_html, bundle), encoding="utf-8")
-        elif p.is_file() and p.suffix.lower() == ".md":
-            raw_md = p.read_text(encoding="utf-8")
-            p.write_text(sanitize_scope_copy(raw_md), encoding="utf-8")
+    from report_evidence import enrich_report
+    enrich_report(bundle, "qualification")
 
-    # Ensure the IM Decision Brief Markdown is always freshly rendered from the current bundle
-    domain_md = [
-        pathlib.Path(str(item.get("path") or ""))
-        for item in deliverables
-        if str(item.get("path") or "").lower().endswith(".md") and pathlib.Path(str(item.get("path") or "")).is_file()
-    ]
-    if not domain_md:
-        for old_md in out_dir.glob("*.md"):
-            if old_md.is_file():
-                old_md.unlink()
-        subj = bundle.get("subject") or {}
-        safe_name = _safe_filename(str(subj.get("enterprise") or subj.get("keywords") or subj.get("matchKeyword") or subj.get("match_raw") or "企业分析"))
-        brief_path = out_dir / f"{BRIEF_PREFIX}_{safe_name}.md"
-        brief_path.write_text(render_domain_brief_md(bundle), encoding="utf-8")
-        deliverables.append({"kind": "brief_md", "title": f"{BRIEF_PREFIX}（摘要速报）", "path": str(brief_path)})
-    else:
-        bp0 = domain_md[0]
-        for old_md in out_dir.glob("*.md"):
-            if old_md.is_file() and old_md.resolve() != bp0.resolve():
-                old_md.unlink()
-        btxt = sanitize_scope_copy(bp0.read_text(encoding="utf-8"))
-        if "口径与边界" not in btxt or "术语注释" not in btxt:
-            btxt = btxt.rstrip() + "\n\n" + render_domain_brief_md(bundle)
-        bp0.write_text(btxt, encoding="utf-8")
+    from qual_report_language import present_qualification_report
+    bundle = present_qualification_report(bundle)
 
-    # Optional A4 PDF directly from the Single Flagship HTML
-    if emit_pdf:
-        html_files = sorted(p for p in out_dir.glob("*.html") if p.name != "report.html")
-        if html_files:
-            main_html = html_files[0]
-            pdf_path = main_html.with_suffix(".pdf")
-            cockpit_html_to_pdf(main_html.read_text(encoding="utf-8"), pdf_path)
-            deliverables.append({"kind": "pdf", "title": "A4 PDF 报告", "path": str(pdf_path)})
+    if bundle.get("data_insights_source") != "ai_override":
+        from data_insights_engine import build_data_insights as _build_di
+        bundle["data_insights"] = _build_di(bundle)
 
+    bundle = present_qualification_report(bundle)
+
+    scen_mode = resolve_scenario_mode(bundle)
+    spec = get_deliverable_spec(scen_mode)
+    meta = get_scenario_meta(scen_mode)
+    subj = bundle.get("subject") or {}
+    safe_name = _safe_filename(
+        str(subj.get("enterprise") or subj.get("keywords") or subj.get("matchKeyword") or subj.get("match_raw") or "企业分析")
+    )
+
+    docx_path = out_dir / f"{meta['docx_prefix']}_{safe_name}.docx"
+    xlsx_path = out_dir / f"{meta['xlsx_prefix']}_{safe_name}.xlsx"
     data_path = out_dir / "data.json"
-    if not any(d.get("kind") == "data_json" for d in deliverables):
-        deliverables.append({"kind": "data_json", "title": "结构化分析数据包", "path": str(data_path)})
+
+    if scen_mode == "compliance":
+        # Render chart HTML strictly in memory solely to rasterize high-DPI PNG charts into Word
+        in_memory_html = render_compliance_cockpit_html(bundle)
+        build_scenario_docx(bundle, docx_path, cockpit_html=in_memory_html)
+    elif scen_mode == "compare":
+        in_memory_html = render_compare_cockpit_html(bundle)
+        build_scenario_docx(bundle, docx_path, cockpit_html=in_memory_html)
+    else:  # standard
+        in_memory_html = render_qual_wall_html(bundle)
+        build_standard_qual_docx(bundle, docx_path, cockpit_html=in_memory_html)
+        if spec["emit_xlsx"]:
+            build_qual_workbook(bundle, xlsx_path)
+
+    from report_layout_flow import apply_institutional_docx_flow as _apply_docx_flow
+    _apply_docx_flow(docx_path, bundle)
+
+    deliverables: List[Dict[str, str]] = []
+    keep_paths: set[pathlib.Path] = set()
+    if spec["emit_docx"]:
+        deliverables.append({"kind": "docx", "title": f"{meta['docx_prefix']}（Word可编辑专报）", "path": str(docx_path)})
+        keep_paths.add(docx_path)
+    if spec["emit_xlsx"]:
+        deliverables.append({"kind": "xlsx", "title": f"{meta['xlsx_prefix']}（Excel台账）", "path": str(xlsx_path)})
+        keep_paths.add(xlsx_path)
+    deliverables.append({"kind": "data_json", "title": "结构化分析数据包", "path": str(data_path)})
+
+    # Final purge guarantee: zero retired or stale files remain in out_dir
+    _purge_stale_outputs(out_dir, keep_paths)
+
     bundle["deliverables"] = deliverables
     data_path.write_text(json_dumps(bundle, pretty=True), encoding="utf-8")
+
+    from workbook_metric_sheet import add_workbook_metrics
+    add_workbook_metrics(deliverables, bundle, sanitize_scope_copy=sanitize_scope_copy)
+
+    from workbook_style import style_deliverables
+    style_deliverables(deliverables, bundle)
 
     gate = verify_directory(out_dir)
     return {
         "ok": gate["ok"],
+        "scenario_mode": scen_mode,
         "output_dir": str(out_dir),
         "ai_insights_applied": bool((bundle.get("data_source") or {}).get("ai_insights_applied")),
         "deliverables": deliverables,
@@ -168,11 +222,11 @@ def compile_deliverables(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="V2 Step 2: Compile data.json (+ optional ai_insights.json) into flagship deliverables.")
+    parser = argparse.ArgumentParser(description="V3 Step 2: Compile data.json (+ optional ai_insights.json) into mode-specific final deliverables.")
     parser.add_argument("--input", required=True, help="Input data.json path")
     parser.add_argument("--insights", help="Optional ai_insights.json from host AI agent")
     parser.add_argument("--output-dir", required=True, help="Output directory")
-    parser.add_argument("--pdf", action="store_true", help="Also export publication-grade A4 PDF from the Flagship HTML")
+    parser.add_argument("--pdf", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     payload = json.loads(pathlib.Path(args.input).expanduser().resolve().read_text(encoding="utf-8"))

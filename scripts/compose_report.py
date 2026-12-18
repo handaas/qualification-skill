@@ -29,22 +29,19 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 def render_html(payload): return ''
 def render_markdown(payload): return ''
 def html_to_pdf(h, p): return None
-# V2 compatibility guard: legacy V1 report.html/report.md renderer removed.
-def render_html(payload): return ''
-def render_markdown(payload): return ''
-def html_to_pdf(h, p): return None
 
-
-
+from common import billing_unconfirmed
 from common import REPORT_BANNER, REPORT_TYPE, attach_pagination, call_tool_once, collect_detail_pages, paid_call_scope, json_dumps, load_json_file, print_json
 import mcp_client
 from qual_conclusions import synthesize_qual_conclusions
 def prepare_draft(payload): return payload
 
 from qual_expiry_model import build_qual_expiry_model
-from qual_hygiene import clean_qual_payload, summarize_hygiene
+from qual_hygiene import clean_qual_payload, is_long_term_date, summarize_hygiene
 from qual_cross_probe import probe_qual_cross
 from qual_forensics import analyze_qual_forensics
+from qual_scenarios import build_bidder_compare_model, build_compliance_audit_model
+from risk_time_split import analyze_risk_bundle_dual
 from deliver_qual_workbook import build_qual_workbook
 from deliver_qual_wall import render_qual_wall_html
 
@@ -75,23 +72,44 @@ def _safe_filename(name: str) -> str:
 
 
 def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
-    """Produce 4-Sheet Qualification Expiry Workbook & Compliance Qualification Wall HTML."""
+    """Produce V3 mode-specific deliverables (standard: Word+Excel; compliance/compare: Word only; zero HTML/MD/PDF)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     subject = payload.get("subject") or {}
     core = payload.setdefault("core_analysis", {})
-    if "qual_expiry" not in core:
-        core["qual_expiry"] = build_qual_expiry_model(
-            payload, dry_run=bool((payload.get("data_source") or {}).get("dry_run"))
-        )
+    from deliver_qual_scenarios import (
+        build_scenario_docx,
+        build_standard_qual_docx,
+        render_compare_cockpit_html,
+        render_compliance_cockpit_html,
+    )
+    from qual_scenarios import get_scenario_meta, resolve_scenario_mode
+
+    scen_mode = resolve_scenario_mode(payload)
+    meta = get_scenario_meta(scen_mode)
     safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
-    xlsx_path = out_dir / f"企业合规资质与到期预警台账_{safe_name}.xlsx"
-    html_path = out_dir / f"企业合规资质认证墙_{safe_name}.html"
-    build_qual_workbook(payload, xlsx_path)
-    html_path.write_text(render_qual_wall_html(payload), encoding="utf-8")
-    deliverables = [
-        {"kind": "xlsx", "title": "企业合规资质与到期预警台账（4-Sheet Excel）", "path": str(xlsx_path)},
-        {"kind": "wall_html", "title": "企业合规资质认证墙与到期看板（HTML）", "path": str(html_path)},
-    ]
+    docx_path = out_dir / f"{meta['docx_prefix']}_{safe_name}.docx"
+    deliverables: List[Dict[str, str]] = []
+    if scen_mode == "compliance":
+        in_memory_html = render_compliance_cockpit_html(payload)
+        build_scenario_docx(payload, docx_path, cockpit_html=in_memory_html)
+        deliverables.append({"kind": "docx", "title": f"{meta['docx_prefix']}（Word可编辑专报）", "path": str(docx_path)})
+    elif scen_mode == "compare":
+        in_memory_html = render_compare_cockpit_html(payload)
+        build_scenario_docx(payload, docx_path, cockpit_html=in_memory_html)
+        deliverables.append({"kind": "docx", "title": f"{meta['docx_prefix']}（Word可编辑专报）", "path": str(docx_path)})
+    else:
+        if "qual_expiry" not in core:
+            core["qual_expiry"] = build_qual_expiry_model(
+                payload, dry_run=bool((payload.get("data_source") or {}).get("dry_run"))
+            )
+        xlsx_path = out_dir / f"{meta['xlsx_prefix']}_{safe_name}.xlsx"
+        in_memory_html = render_qual_wall_html(payload)
+        build_standard_qual_docx(payload, docx_path, cockpit_html=in_memory_html)
+        build_qual_workbook(payload, xlsx_path)
+        deliverables.extend([
+            {"kind": "docx", "title": f"{meta['docx_prefix']}（Word可编辑专报）", "path": str(docx_path)},
+            {"kind": "xlsx", "title": f"{meta['xlsx_prefix']}（Excel台账）", "path": str(xlsx_path)},
+        ])
     payload["deliverables"] = deliverables
     return deliverables
 
@@ -193,6 +211,9 @@ def _int(value: Any) -> Optional[int]:
 def _safe_call(tool: str, arguments: Dict[str, Any]) -> Any:
     try:
         result = call_tool_once(mcp_client.call_tool, tool, arguments)
+        pending = billing_unconfirmed(result)
+        if pending:
+            return pending
         # Detect API error responses (405, etc.) and return error marker
         if _is_api_error(result):
             return {"_error": "API错误", "_raw": result}
@@ -529,14 +550,45 @@ def _build_honor_rows(honor: Any, *, entity_group: str = "母公司本级") -> L
     for item in _first_list(honor):
         if not isinstance(item, dict) or not _has_evidence(item):
             continue
-        valid = "、".join([d for d in (_text(item.get("eaqBeginDate")), _text(item.get("eaqEndDate"))) if d]) or "-"
+        begin_d = _text(item.get("eaqBeginDate")) or "-"
+        end_d_raw = _text(item.get("eaqEndDate")) or "-"
+        end_d = "长期有效" if is_long_term_date(end_d_raw) else end_d_raw
+        valid = "、".join([d for d in (begin_d, end_d) if d and d != "-"]) or "-"
         rows.append({
             "所属主体": entity_group,
             "资质类型": _text(item.get("eaqType")) or _text(item.get("eaqTitle")) or "-",
             "资质级别": _text(item.get("eaqRecognitionLevel")) or "-",
             "认定机关": _text(item.get("eaqAuthority")) or "-",
             "发布日期": _text(item.get("eaqPublishDate")) or "-",
+            "生效日期": begin_d,
+            "截止日期": end_d,
             "有效期": valid,
+            "标题": _text(item.get("eaqTitle")) or "-",
+        })
+    return rows
+
+
+def _build_pollution_rows(pollution: Any, *, entity_group: str = "母公司本级") -> List[Dict[str, Any]]:
+    rows = []
+    for item in _first_list(pollution):
+        if not isinstance(item, dict) or not _has_evidence(item):
+            continue
+        exp_raw = _text(item.get("certExpireTime") or item.get("endDate") or item.get("截止日期")) or "-"
+        exp_v = "长期有效" if is_long_term_date(exp_raw) else exp_raw
+        pub_v = _text(item.get("certPublishTime") or item.get("beginDate") or item.get("publishDate") or item.get("发证日期")) or "-"
+        cid = _text(item.get("certId") or item.get("certNo") or item.get("certificateNo") or item.get("证书编号")) or "-"
+        cname = _text(item.get("certType") or item.get("certName") or item.get("qualificationType") or item.get("证照名称")) or "排污许可证"
+        auth = _text(item.get("certAuthority") or item.get("authority") or item.get("agency") or item.get("发证机关")) or "-"
+        st = _text(item.get("certStatus") or item.get("status") or item.get("证书状态")) or "-"
+        rows.append({
+            **item,
+            "所属主体": entity_group,
+            "证照名称": cname,
+            "证书编号": cid,
+            "发证机关": auth,
+            "发证日期": pub_v,
+            "截止日期": exp_v,
+            "证书状态": st,
         })
     return rows
 
@@ -622,6 +674,8 @@ def _build_license_rows(license_p: Any, *, entity_group: str = "母公司本级"
     for item in _first_list(license_p):
         if not isinstance(item, dict) or not _has_evidence(item):
             continue
+        end_raw = _text(item.get("endDate")) or "-"
+        end_norm = "长期有效" if is_long_term_date(end_raw) else end_raw
         row = {
             "所属主体": entity_group,
             "许可事项": _text(item.get("fileName")) or _text(item.get("content")) or "-",
@@ -629,7 +683,7 @@ def _build_license_rows(license_p: Any, *, entity_group: str = "母公司本级"
             "许可机关": _text(item.get("authority")) or "-",
             "当前状态": _text(item.get("status")) or "-",
             "有效期自": _text(item.get("beginDate")) or "-",
-            "有效期至": _text(item.get("endDate")) or "-",
+            "有效期至": end_norm,
         }
         stable_key = tuple(row[k] for k in ("所属主体", "许可事项", "决定文书号", "许可机关", "当前状态", "有效期自", "有效期至"))
         if stable_key in seen:
@@ -845,6 +899,7 @@ def build_dry_run_payload(
     include_extended: bool = True,
     deep_probe: bool = True,
     include_subsidiaries: bool = False,
+    scenario_mode: str = "standard",
 ) -> Dict[str, Any]:
     try:
         sample = load_json_file(SAMPLE_PATH)
@@ -852,7 +907,7 @@ def build_dry_run_payload(
         sample = {}
     sample = sample if isinstance(sample, dict) else {}
     subject = sample.get("subject") or {"enterprise": raw, "matchKeyword": raw, "keywordType": keyword_type, "match_raw": raw}
-    subject = {**subject, "match_raw": raw, "keywordType": keyword_type}
+    subject = {**subject, "enterprise": raw or subject.get("enterprise"), "matchKeyword": raw or subject.get("matchKeyword"), "match_raw": raw, "keywordType": keyword_type}
     core = copy.deepcopy(sample.get("core_analysis") or {})
     for list_k in ("enterprise_records", "license_records", "hitech_records", "honor_records", "pollution_records"):
         for r in core.get(list_k) or []:
@@ -876,9 +931,18 @@ def build_dry_run_payload(
             "subsidiaries": [],
             "dedup_note": "母公司本级与核心运营主体证书按「所属主体」分列，不跨主体直接替代投标资格。",
         }
+    dual = analyze_risk_bundle_dual(penalties=[], serious_violations=[])
+    report["risk_dual_track"] = dual
+    report["core_analysis"]["raw_risk"] = {
+        "bid_total": 0, "bidding_records": [],
+        "penalty_count": 0, "penalty_records": [],
+        "serious_count": 0, "serious_records": [],
+    }
+    report["core_analysis"]["qual_expiry"] = build_qual_expiry_model(report, dry_run=True)
     report["core_analysis"]["qual_forensics"] = analyze_qual_forensics(
         report["core_analysis"],
         cross_probe={"probed": True, "bid_total": 0, "penalty_count": 0, "serious_count": 0} if deep_probe else None,
+        risk_dual_track=dual,
         deep_probe_enabled=deep_probe,
         extended_enabled=include_extended,
     )
@@ -888,7 +952,25 @@ def build_dry_run_payload(
         "deep_probe_enabled": bool(deep_probe),
         "include_subsidiaries": bool(include_subsidiaries),
     }
-    return synthesize_qual_conclusions(report)
+    report = synthesize_qual_conclusions(report)
+    if scenario_mode == "compliance":
+        comp_m = build_compliance_audit_model(report)
+        report["core_analysis"]["compliance_audit"] = comp_m
+        report["core_analysis"]["scenario_mode"] = "compliance"
+        report["data_source"]["scenario_mode"] = "compliance"
+        report["executive_highlights"] = comp_m["executive_highlights"]
+        cf = comp_m["caliber_formal"]
+        report["caliber"] = {
+            "match_target": cf["match_target"],
+            "match_type": "证照效期预警与环保行政合规专项审计",
+            "data_scope": cf["data_scope"],
+            "reference_basis": cf["reference_basis"],
+            "limit": cf["attention_text"],
+            "products": cf["products"],
+        }
+    else:
+        report["data_source"]["scenario_mode"] = "standard"
+    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -970,12 +1052,13 @@ def build_payload(
     raw: str,
     keyword_type: str,
     page_size: int,
-    max_pages: Optional[int] = 1,
+    max_pages: Optional[int] = 6,
     *,
-    include_extended: bool = False,
-    deep_probe: bool = False,
+    include_extended: bool = True,
+    deep_probe: bool = True,
     probe_top: int = 10,
     include_subsidiaries: bool = False,
+    scenario_mode: str = "standard",
 ) -> Dict[str, Any]:
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages 必须为正整数")
@@ -988,32 +1071,56 @@ def build_payload(
     mk_args: Dict[str, Any] = {"matchKeyword": enterprise, "keywordType": keyword_type}
     profile = _safe_call(T_PROFILE, mk_args)
     honor = _safe_call(T_HONOR, mk_args)
-    # 分页类明细接口：按各自 schema 上限取页大小；企业资质单页最多 10，行政许可 / 高新认证单页最多 50。
-    enterprise_q = _collect_detail_pages(T_ENTERPRISE, {**mk_args, "pageIndex": 1, "pageSize": min(page_size, 10)}, max_pages)
-    license_p = _collect_detail_pages(T_LICENSE, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
-    hitech = _collect_detail_pages(T_HITECH, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
+    # 严格遵守接口分页上限：enterprise_qualifications 必须 <= 10，其余支持 50
+    ent_page_size = min(max(1, page_size), 10)
+    std_page_size = min(max(1, page_size), 50)
+    enterprise_q = _collect_detail_pages(T_ENTERPRISE, {**mk_args, "pageIndex": 1, "pageSize": ent_page_size}, max_pages)
+    license_p = _collect_detail_pages(T_LICENSE, {**mk_args, "pageIndex": 1, "pageSize": std_page_size}, max_pages)
+    hitech = _collect_detail_pages(T_HITECH, {**mk_args, "pageIndex": 1, "pageSize": std_page_size}, max_pages)
 
-    # First step after MCP retrieval: deduplicate & validate expiry/publish dates
-    enterprise_q, eq_aud = clean_qual_payload(enterprise_q, dataset="企业资质", key_fields=("qualificationType", "publishDate", "publishDept"), date_fields=("publishDate", "endDate"))
-    license_p, lp_aud = clean_qual_payload(license_p, dataset="行政许可", key_fields=("licenseName", "documentNo", "authority"), date_fields=("beginDate", "endDate", "validFrom", "validTo"))
-    hitech, ht_aud = clean_qual_payload(hitech, dataset="高新认定", key_fields=("certNo", "certificateNo", "qualificationType"), date_fields=("publishDate", "endDate", "certDate"))
-    hygiene_audits = [eq_aud, lp_aud, ht_aud]
+    # First step after retrieval: deduplicate & normalize long-term/expiry dates using verified live field names
+    enterprise_q, eq_aud = clean_qual_payload(
+        enterprise_q,
+        dataset="企业资质",
+        key_fields=("qualificationType", "qualificationLevel", "publishDate", "agency"),
+        date_fields=("publishDate", "endDate"),
+    )
+    license_p, lp_aud = clean_qual_payload(
+        license_p,
+        dataset="行政许可",
+        key_fields=("fileName", "creditPubLicenseId", "authority", "beginDate", "endDate", "content"),
+        date_fields=("beginDate", "endDate"),
+    )
+    hitech, ht_aud = clean_qual_payload(
+        hitech,
+        dataset="高新认定",
+        key_fields=("certId", "certType", "certPublishTime", "certExpireTime"),
+        date_fields=("certPublishTime", "certExpireTime"),
+    )
+    honor, hon_aud = clean_qual_payload(
+        honor,
+        dataset="荣誉资质",
+        key_fields=("eaqType", "eaqRecognitionLevel", "eaqBeginDate", "eaqEndDate", "eaqTitle"),
+        date_fields=("eaqBeginDate", "eaqEndDate", "eaqPublishDate"),
+    )
+    hygiene_audits = [eq_aud, lp_aud, ht_aud, hon_aud]
 
     pollution_raw = None
     if include_extended and T_POLLUTION in _available_tool_names():
-        pollution_raw = _collect_detail_pages(T_POLLUTION, {**mk_args, "pageIndex": 1, "pageSize": page_size}, max_pages)
+        pollution_raw = _collect_detail_pages(T_POLLUTION, {**mk_args, "pageIndex": 1, "pageSize": std_page_size}, max_pages)
         if not _is_api_error(pollution_raw):
-            pollution_raw, pl_aud = clean_qual_payload(pollution_raw, dataset="排污许可证", key_fields=("certNo", "certificateNo", "certName"), date_fields=("beginDate", "endDate", "publishDate"))
+            pollution_raw, pl_aud = clean_qual_payload(
+                pollution_raw,
+                dataset="排污许可证",
+                key_fields=("certId", "certType", "certAuthority", "certPublishTime", "certExpireTime"),
+                date_fields=("certPublishTime", "certExpireTime"),
+            )
             hygiene_audits.append(pl_aud)
 
     subject = build_subject(raw, resolved, keyword_type)
     core = build_core_analysis(profile, honor, enterprise_q, license_p, hitech)
     if include_extended and pollution_raw is not None and not _is_api_error(pollution_raw):
-        core["pollution_records"] = [
-            {**r, "所属主体": "母公司本级"}
-            for r in _first_list(pollution_raw)
-            if isinstance(r, dict) and _has_evidence(r)
-        ]
+        core["pollution_records"] = _build_pollution_rows(pollution_raw, entity_group="母公司本级")
 
     parent_cert_count = sum(
         len(core.get(k) or [])
@@ -1048,14 +1155,14 @@ def build_payload(
             cand_names = sorted(
                 list(dict.fromkeys(cand_names)),
                 key=lambda n: (0 if any(k in n for k in op_kws) else 1, len(n)),
-            )[:6]
+            )[:8]
 
             scored_subs: List[tuple[int, str, Dict[str, Any]]] = []
             for sname in cand_names:
                 sp = _safe_call(T_PROFILE, {"matchKeyword": sname, "keywordType": "name"})
                 if isinstance(sp, dict) and not _is_api_error(sp):
-                    cnt = _int(sp.get("certCount") or sp.get("qualificationCount") or sp.get("total")) or 0
-                    if cnt > 0 or sp.get("certTypes"):
+                    cnt = _int(sp.get("certificateCount") or sp.get("certCount") or sp.get("qualificationCount") or sp.get("total")) or 0
+                    if cnt > 0 or sp.get("certTypeList") or sp.get("certTypes"):
                         scored_subs.append((cnt, sname, sp))
             scored_subs.sort(key=lambda x: x[0], reverse=True)
             selected_subs = scored_subs[:3]
@@ -1066,15 +1173,16 @@ def build_payload(
             sub_certs_added = 0
             for prof_cnt, sname, sp in selected_subs:
                 smk = {"matchKeyword": sname, "keywordType": "name"}
-                s_ent = _safe_call(T_ENTERPRISE, {**smk, "pageIndex": 1, "pageSize": min(page_size, 10)})
-                s_lic = _safe_call(T_LICENSE, {**smk, "pageIndex": 1, "pageSize": min(page_size, 20)})
-                s_ht = _safe_call(T_HITECH, {**smk, "pageIndex": 1, "pageSize": min(page_size, 20)})
+                s_ent = _collect_detail_pages(T_ENTERPRISE, {**smk, "pageIndex": 1, "pageSize": ent_page_size}, min(max_pages, 2))
+                s_lic = _collect_detail_pages(T_LICENSE, {**smk, "pageIndex": 1, "pageSize": std_page_size}, 1)
+                s_ht = _collect_detail_pages(T_HITECH, {**smk, "pageIndex": 1, "pageSize": std_page_size}, 1)
                 s_hon = _safe_call(T_HONOR, smk)
 
-                s_ent, aud1 = clean_qual_payload(s_ent, dataset=f"子公司企业资质({sname})", key_fields=("qualificationType", "publishDate", "publishDept"), date_fields=("publishDate", "endDate"))
-                s_lic, aud2 = clean_qual_payload(s_lic, dataset=f"子公司行政许可({sname})", key_fields=("licenseName", "documentNo", "authority"), date_fields=("beginDate", "endDate", "validFrom", "validTo"))
-                s_ht, aud3 = clean_qual_payload(s_ht, dataset=f"子公司高新认定({sname})", key_fields=("certNo", "certificateNo", "qualificationType"), date_fields=("publishDate", "endDate", "certDate"))
-                hygiene_audits.extend([aud1, aud2, aud3])
+                s_ent, aud1 = clean_qual_payload(s_ent, dataset=f"子公司企业资质({sname})", key_fields=("qualificationType", "qualificationLevel", "publishDate", "agency"), date_fields=("publishDate", "endDate"))
+                s_lic, aud2 = clean_qual_payload(s_lic, dataset=f"子公司行政许可({sname})", key_fields=("fileName", "creditPubLicenseId", "authority", "beginDate", "endDate", "content"), date_fields=("beginDate", "endDate"))
+                s_ht, aud3 = clean_qual_payload(s_ht, dataset=f"子公司高新认定({sname})", key_fields=("certId", "certType", "certPublishTime", "certExpireTime"), date_fields=("certPublishTime", "certExpireTime"))
+                s_hon, aud5 = clean_qual_payload(s_hon, dataset=f"子公司荣誉资质({sname})", key_fields=("eaqType", "eaqRecognitionLevel", "eaqBeginDate", "eaqEndDate", "eaqTitle"), date_fields=("eaqBeginDate", "eaqEndDate", "eaqPublishDate"))
+                hygiene_audits.extend([aud1, aud2, aud3, aud5])
 
                 r_ent = _build_enterprise_rows(s_ent, entity_group=sname)
                 r_lic = _build_license_rows(s_lic, entity_group=sname)
@@ -1082,11 +1190,11 @@ def build_payload(
                 r_hon = _build_honor_rows(s_hon, entity_group=sname)
                 r_pol: List[Dict[str, Any]] = []
                 if include_extended and T_POLLUTION in _available_tool_names():
-                    s_pol = _safe_call(T_POLLUTION, {**smk, "pageIndex": 1, "pageSize": min(page_size, 10)})
+                    s_pol = _collect_detail_pages(T_POLLUTION, {**smk, "pageIndex": 1, "pageSize": std_page_size}, 1)
                     if not _is_api_error(s_pol):
-                        s_pol, aud4 = clean_qual_payload(s_pol, dataset=f"子公司排污许可({sname})", key_fields=("certNo", "certificateNo", "certName"), date_fields=("beginDate", "endDate", "publishDate"))
+                        s_pol, aud4 = clean_qual_payload(s_pol, dataset=f"子公司排污许可({sname})", key_fields=("certId", "certType", "certAuthority", "certPublishTime", "certExpireTime"), date_fields=("certPublishTime", "certExpireTime"))
                         hygiene_audits.append(aud4)
-                        r_pol = [{**r, "所属主体": sname} for r in _first_list(s_pol) if isinstance(r, dict) and _has_evidence(r)]
+                        r_pol = _build_pollution_rows(s_pol, entity_group=sname)
 
                 added_n = len(r_ent) + len(r_lic) + len(r_ht) + len(r_hon) + len(r_pol)
                 if added_n > 0:
@@ -1129,6 +1237,8 @@ def build_payload(
         honor, enterprise_q, license_p, hitech, core,
     )
     _derive_core_metrics(metrics, core if isinstance(core, dict) else {})
+    if include_extended and core.get("pollution_records"):
+        metrics.append({"label": "排污许可证", "value": f"{len(core['pollution_records'])} 条", "hint": "排污许可证记录条数"})
     if sub_agg.get("triggered"):
         metrics.append({
             "label": "运营主体补采证照",
@@ -1142,10 +1252,26 @@ def build_payload(
     if include_extended and pollution_raw is not None:
         paginated_map["排污许可证"] = pollution_raw
         report.setdefault("data_source", {}).setdefault("products", []).append({"name": "排污许可证", "product_id": "669fb43c20af1f9f069fd234"})
+
     probe_res = probe_qual_cross(enterprise) if (deep_probe and probe_top > 0) else None
+    dual_track = analyze_risk_bundle_dual(
+        penalties=(probe_res or {}).get("penalties_raw"),
+        serious_violations=(probe_res or {}).get("serious_raw"),
+    ) if probe_res else analyze_risk_bundle_dual(penalties=[], serious_violations=[])
+    report["risk_dual_track"] = dual_track
+    report["core_analysis"]["raw_risk"] = {
+        "bid_total": int((probe_res or {}).get("bid_total") or 0),
+        "bidding_records": list((probe_res or {}).get("bidding_records") or []),
+        "penalty_count": int((probe_res or {}).get("penalty_count") or 0),
+        "penalty_records": list((probe_res or {}).get("penalty_records") or []),
+        "serious_count": int((probe_res or {}).get("serious_count") or 0),
+        "serious_records": list((probe_res or {}).get("serious_records") or []),
+    }
+    report["core_analysis"]["qual_expiry"] = build_qual_expiry_model(report, dry_run=False)
     report["core_analysis"]["qual_forensics"] = analyze_qual_forensics(
         report["core_analysis"],
         cross_probe=probe_res,
+        risk_dual_track=dual_track,
         deep_probe_enabled=bool(deep_probe),
         extended_enabled=bool(include_extended),
     )
@@ -1153,10 +1279,139 @@ def build_payload(
     report["data_source"]["enabled_modules"] = {
         "extended_enabled": bool(include_extended),
         "deep_probe_enabled": bool(deep_probe),
+        "subsidiaries_requested": bool(include_subsidiaries),
         "include_subsidiaries": bool(include_subsidiaries or sub_agg.get("triggered")),
     }
     report = attach_pagination(report, paginated_map)
-    return synthesize_qual_conclusions(report)
+    report = synthesize_qual_conclusions(report)
+
+    if scenario_mode == "compliance":
+        comp_m = build_compliance_audit_model(report)
+        report["core_analysis"]["compliance_audit"] = comp_m
+        report["core_analysis"]["scenario_mode"] = "compliance"
+        report["data_source"]["scenario_mode"] = "compliance"
+        report["executive_highlights"] = comp_m["executive_highlights"]
+        cf = comp_m["caliber_formal"]
+        report["caliber"] = {
+            "match_target": cf["match_target"],
+            "match_type": "证照效期预警与环保行政合规专项审计",
+            "data_scope": cf["data_scope"],
+            "reference_basis": cf["reference_basis"],
+            "limit": cf["attention_text"],
+            "products": cf["products"],
+        }
+    else:
+        report["data_source"]["scenario_mode"] = "standard"
+    return report
+
+
+@paid_call_scope
+def build_compare_payload(
+    enterprises: Sequence[str],
+    keyword_type: str,
+    page_size: int,
+    max_pages: int = 6,
+    *,
+    include_extended: bool = True,
+    deep_probe: bool = True,
+    probe_top: int = 10,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Collect multiple bidder enterprises and build Multi-Bidder Qualification Admission Benchmark payload."""
+    clean_ents = [str(e).strip() for e in enterprises if str(e).strip()]
+    if len(clean_ents) < 2:
+        raise ValueError("--compare 至少需要提供 2 家企业（以逗号分隔）")
+    per_payloads: List[Dict[str, Any]] = []
+    for ent in clean_ents[:5]:
+        if dry_run:
+            ep = build_dry_run_payload(ent, keyword_type, include_extended=include_extended, deep_probe=deep_probe, scenario_mode="standard")
+        else:
+            ep = build_payload(
+                ent, keyword_type, page_size, max_pages,
+                include_extended=include_extended, deep_probe=deep_probe, probe_top=probe_top,
+                include_subsidiaries=False, scenario_mode="standard",
+            )
+        per_payloads.append(ep)
+
+    cmp_m = build_bidder_compare_model(per_payloads, dry_run=dry_run)
+    sname = cmp_m["subject_name"]
+    cf = cmp_m["caliber_formal"]
+    metrics = [{"label": k["label"], "value": k["value"], "hint": k["hint"]} for k in cmp_m["kpis"]]
+    exec_lines = [f"【{c['tag']}】{c['title']}：{c['body']}" for c in cmp_m["executive_highlights"]]
+    insights = [
+        {"feature": c["title"], "evidence": c["tag"], "interpretation": c["body"]}
+        for c in cmp_m["executive_highlights"]
+    ]
+    return {
+        "schema_version": "v2",
+        "report_type": REPORT_TYPE,
+        "title": f"{sname} 多投标主体资质准入对标分析",
+        "banner": "多投标主体资质准入横向对标报告",
+        "subject": {
+            "enterprise": sname,
+            "matchKeyword": ",".join(clean_ents[:5]),
+            "keywordType": keyword_type,
+            "match_raw": ",".join(clean_ents[:5]),
+            "enterprises": clean_ents[:5],
+            "resolved": True,
+        },
+        "abstract": f"本报告对「{'」「'.join(clean_ents[:5])}」按统一查询条件比较公开证书数量、专项资质、行政许可、排污许可、高新技术企业认定、证照有效期和行政处罚记录。",
+        "summary": f"对标主体包括 {'、'.join(clean_ents[:5])}，合计查到证照 {len(cmp_m['unified_certs'])} 项，共同持有基础证书类别 {len(cmp_m['shared_cert_types'])} 类。",
+        "executive_summary": exec_lines,
+        "executive_highlights": cmp_m["executive_highlights"],
+        "metrics": metrics,
+        "caliber": {
+            "match_target": sname,
+            "match_type": "多投标主体同口径资质准入横向对标",
+            "data_scope": cf["data_scope"],
+            "reference_basis": cf["reference_basis"],
+            "limit": cf["attention_text"],
+            "products": cf["products"],
+        },
+        "core_analysis": {
+            "scenario_mode": "compare",
+            "bidder_compare": cmp_m,
+            "per_entity_summaries": [
+                {
+                    "enterprise": b["name"],
+                    "short_name": b["short_name"],
+                    "profile_total": b["profile_total"],
+                    "enterprise_count": b["enterprise_count"],
+                    "license_count": b["license_count"],
+                    "hitech_count": b["hitech_count"],
+                    "pollution_count": b["pollution_count"],
+                    "honor_count": b["honor_count"],
+                    "bid_total": b["bid_total"],
+                    "penalty_current_12m": b["penalty_current_12m"],
+                    "penalty_historical": b["penalty_historical"],
+                }
+                for b in cmp_m["bidders"]
+            ],
+        },
+        "risk_dual_track": cmp_m["risk_dual_track"],
+        "representative_records": cmp_m["bidders"],
+        "insights": insights,
+        "data_source": {
+            "mcp_server": "qualification-mcp-server",
+            "scenario_mode": "compare",
+            "products": [{"name": n, "product_id": ""} for n in cf["products"]],
+            "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "dry_run": dry_run,
+            "data_hygiene": cmp_m["data_hygiene"],
+            "enabled_modules": {
+                "extended_enabled": bool(include_extended),
+                "deep_probe_enabled": bool(deep_probe),
+                "include_subsidiaries": False,
+            },
+            "quality_report": {
+                "total_sections": 6,
+                "populated_sections": 6,
+                "empty_sections": 0,
+                "coverage_pct": 100,
+                "metric": "section_fill_rate",
+            },
+        },
+    }
 
 
 def _refresh_quality_report(report: Dict[str, Any]) -> Dict[str, Any]:
@@ -1304,10 +1559,12 @@ def apply_content_review(report: Mapping[str, Any], source_evidence: Optional[An
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compose a qualification big-data report via the qualification MCP.")
-    parser.add_argument("--enterprise", required=True, help="企业全称或关键词（关键词将自动模糊补全）")
+    parser.add_argument("--enterprise", help="企业全称或关键词（关键词将自动模糊补全；--compare 模式下可省略）")
+    parser.add_argument("--mode", choices=("standard", "compliance", "compare"), default="standard", help="分析场景：standard（标准资质墙）/ compliance（效期预警与环保行政合规审计）/ compare（多投标主体资质对标）")
+    parser.add_argument("--compare", help="多投标主体横向对标企业列表（英文/中文逗号分隔，至少 2 家）")
     parser.add_argument("--keyword-type", default="name", help="主体类型：name/nameId/regNumber/socialCreditCode")
-    parser.add_argument("--page-size", type=int, default=10, help="分页大小（企业资质最多 10；行政许可 / 高新认证最多 50）")
-    parser.add_argument("--max-pages", type=int, default=1, help="分页明细接口最多查询页数（正整数，默认 1 页；按报告结论需要先计划预算再显式扩大）")
+    parser.add_argument("--page-size", type=int, default=50, help="分页大小（默认 50；企业资质自动钳制 <= 10，行政许可/高新/排污支持 50）")
+    parser.add_argument("--max-pages", type=int, default=6, help="分页明细接口最多查询页数（正整数，默认 6 页）")
     parser.add_argument("--dry-run", action="store_true", help="不调用真实 MCP，使用样例数据组装报告骨架")
     parser.add_argument("--output", help="输出 JSON 路径；省略则打印到 stdout")
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
@@ -1325,20 +1582,37 @@ def main() -> None:
         parser.error("--max-pages 必须为正整数")
     ext_on = not args.basic_only
     deep_on = not args.no_deep_probe
-    if args.dry_run:
-        payload = build_dry_run_payload(
-            args.enterprise,
-            args.keyword_type,
-            include_extended=ext_on,
-            deep_probe=deep_on,
-            include_subsidiaries=args.include_subsidiaries,
+
+    compare_list = [x.strip() for x in re.split(r"[,，;；]+", str(args.compare or "")) if x.strip()]
+    effective_mode = "compare" if (compare_list or args.mode == "compare") else args.mode
+
+    if effective_mode == "compare":
+        if len(compare_list) < 2:
+            parser.error("--compare / --mode compare 模式需通过 --compare 提供至少 2 家逗号分隔的企业名称")
+        payload = build_compare_payload(
+            compare_list, args.keyword_type, args.page_size, args.max_pages,
+            include_extended=ext_on, deep_probe=deep_on, probe_top=max(0, args.probe_top),
+            dry_run=args.dry_run,
         )
     else:
-        payload = build_payload(
-            args.enterprise, args.keyword_type, args.page_size, args.max_pages,
-            include_extended=ext_on, deep_probe=deep_on, probe_top=max(0, args.probe_top),
-            include_subsidiaries=args.include_subsidiaries,
-        )
+        if not args.enterprise:
+            parser.error("请提供 --enterprise 参数（或使用 --compare 进行多主体对标）")
+        if args.dry_run:
+            payload = build_dry_run_payload(
+                args.enterprise,
+                args.keyword_type,
+                include_extended=ext_on,
+                deep_probe=deep_on,
+                include_subsidiaries=args.include_subsidiaries,
+                scenario_mode=effective_mode,
+            )
+        else:
+            payload = build_payload(
+                args.enterprise, args.keyword_type, args.page_size, args.max_pages,
+                include_extended=ext_on, deep_probe=deep_on, probe_top=max(0, args.probe_top),
+                include_subsidiaries=args.include_subsidiaries,
+                scenario_mode=effective_mode,
+            )
 
     payload = prepare_draft(payload)
 

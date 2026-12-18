@@ -1,0 +1,39 @@
+[
+  {
+    "feature": "subsidiary_aggregation",
+    "layout": "directory",
+    "ink": "21385A",
+    "accent": "355F99",
+    "overview": [
+      31,
+      42,
+      36,
+      37
+    ],
+    "focus": [
+      "所属主体",
+      "到期状态",
+      "有效期至",
+      "续证说明"
+    ],
+    "bars": []
+  },
+  {
+    "layout": "calendar",
+    "ink": "193F41",
+    "accent": "157166",
+    "overview": [
+      31,
+      40,
+      35,
+      33
+    ],
+    "focus": [
+      "有效期至",
+      "剩余天数",
+      "到期状态",
+      "续证说明"
+    ],
+    "bars": []
+  }
+]

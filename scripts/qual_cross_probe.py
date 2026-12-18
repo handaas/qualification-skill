@@ -12,6 +12,8 @@ import pathlib
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
+from mcp_server_wrapper import local_stdio_env
+
 # 单 MCP 闭环配置：生产环境严格仅连接当前 Skill 专属 MCP 服务（qualification-mcp-server）；
 # 仅在研发测试阶段显式设置 HANDAAS_ALLOW_EXPERIMENTAL_CROSS_MCP=1 时才允许跨源实验探查。
 OWN_ENV_PREFIX = 'QUALIFICATION'
@@ -87,13 +89,8 @@ def _get_connection(domain: str = "own") -> Optional[Dict[str, str]]:
     return _get_experimental_connection(domain)
 
 
-def _resolve_wrapper_path() -> Optional[pathlib.Path]:
-    here = pathlib.Path(__file__).resolve()
-    for base in (here.parents[1], here.parents[2] if len(here.parents) > 2 else here.parents[1]):
-        cand = base / "assets" / "mcp_server_wrapper.py"
-        if cand.is_file():
-            return cand
-    return None
+def _resolve_wrapper_path() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent / "mcp_server_wrapper.py"
 
 def _sys_exec() -> str:
     py = os.environ.get("HANDAAS_MCP_PYTHON", "").strip()
@@ -143,7 +140,7 @@ def _first_list(raw: Any) -> List[Any]:
     if isinstance(r, list):
         return r
     if isinstance(r, dict):
-        for k in ("resultList", "list", "items", "records", "data"):
+        for k in ("resultList", "punishmentList", "violationList", "list", "items", "records", "data"):
             if isinstance(r.get(k), list):
                 return r[k]
     return []
@@ -255,8 +252,8 @@ async def _call_domain(domain: str, calls: List[tuple[str, str, Dict[str, Any]]]
                 from mcp.client.stdio import StdioServerParameters, stdio_client
                 wp = _resolve_wrapper_path()
                 sp = pathlib.Path(conn["server_path"])
-                args = [str(wp), str(sp)] if wp else [str(sp), "stdio"]
-                params = StdioServerParameters(command=_sys_exec(), args=args, cwd=str(sp.parent.parent))
+                args = [str(wp), str(sp)]
+                params = StdioServerParameters(command=_sys_exec(), args=args, cwd=str(sp.parent.parent), env=local_stdio_env())
                 r, w = await stack.enter_async_context(stdio_client(params))
             sess = await stack.enter_async_context(ClientSession(r, w))
             await sess.initialize()
@@ -286,15 +283,25 @@ async def _probe_async(enterprise: str) -> Dict[str, Any]:
     )
     b_res = b_res if isinstance(b_res, dict) else {}
     r_res = r_res if isinstance(r_res, dict) else {}
-    bids = _first_list(b_res.get("bidding"))
-    pens = _first_list(r_res.get("penalties"))
-    serv = _first_list(r_res.get("serious"))
-    bid_total = int((_as_res(b_res.get("bidding")) or {}).get("total") or len(bids)) if isinstance(_as_res(b_res.get("bidding")), dict) else len(bids)
+    bidding_raw = _as_res(b_res.get("bidding"))
+    penalties_raw = _as_res(r_res.get("penalties"))
+    serious_raw = _as_res(r_res.get("serious"))
+    bids = _first_list(bidding_raw)
+    pens = _first_list(penalties_raw)
+    serv = _first_list(serious_raw)
+    bid_total = int(bidding_raw.get("total") or len(bids)) if isinstance(bidding_raw, dict) else len(bids)
+    pen_count = int(penalties_raw.get("punishmentCount") or penalties_raw.get("total") or len(pens)) if isinstance(penalties_raw, dict) else len(pens)
+    serv_count = int(serious_raw.get("total") or len(serv)) if isinstance(serious_raw, dict) else len(serv)
     return {
         "probed": bool(bids or pens or serv or b_res or r_res),
         "bid_total": bid_total,
-        "penalty_count": len(pens),
-        "serious_count": len(serv),
+        "bidding_records": [x for x in bids if isinstance(x, dict)][:10],
+        "penalty_count": max(pen_count, len(pens)),
+        "penalty_records": [x for x in pens if isinstance(x, dict)],
+        "penalties_raw": penalties_raw if isinstance(penalties_raw, dict) else {"punishmentList": pens, "punishmentCount": len(pens)},
+        "serious_count": max(serv_count, len(serv)),
+        "serious_records": [x for x in serv if isinstance(x, dict)],
+        "serious_raw": serious_raw if isinstance(serious_raw, dict) else {"violationList": serv, "total": len(serv)},
     }
 
 

@@ -228,45 +228,76 @@ def _apply_conclusions(
 def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     core = report.get("core_analysis") or {}
     f = core.get("qual_forensics") or {}
+    qm = core.get("qual_expiry") or {}
+    ht_chk = qm.get("hitech_renewal_check") or {}
+    dual = report.get("risk_dual_track") or {}
     gate = _pagination_gate(report)
     out: List[Dict[str, Any]] = []
 
     mmap = {str(m.get("label") or ""): str(m.get("value") or "-") for m in (report.get("metrics") or []) if isinstance(m, Mapping)}
     tot_cert = mmap.get("证书总数") or mmap.get("资质总数") or "-"
     recent_cert = mmap.get("近一年获证") or mmap.get("近一年新获证书") or "-"
-    ht_cnt = mmap.get("高新技术企业认证") or str(len(core.get("hitech_records") or []))
-    ent_q = mmap.get("企业资质") or str(len(core.get("enterprise_records") or []))
-    lic_q = mmap.get("行政许可") or str(len(core.get("license_records") or []))
+    ht_cnt = mmap.get("高新技术企业认证") or f"{len(core.get('hitech_records') or [])} 条"
+    ent_q = mmap.get("企业资质") or f"{len(core.get('enterprise_records') or [])} 条"
+    lic_q = mmap.get("行政许可") or f"{len(core.get('license_records') or [])} 条"
+    pol_q = len(core.get("pollution_records") or [])
     if tot_cert != "-" or recent_cert != "-":
         conf, cs = _detail_conf(0, gate, is_stats=True)
         out.append(_mk(
-            "核心发现", conf, cs, "企业资质资产全貌与近期获证节奏",
-            f"公开证书总量 {tot_cert} 项（近一年新获 {recent_cert} 项），涵盖高新技术企业认证 {ht_cnt} 条、企业专项资质 {ent_q} 项、行政许可 {lic_q} 项",
-            "汇总认监委体系认证、行业准入许可、高企认定与专项荣誉资质记录",
+            "核心发现", conf, cs, "企业资质资产全貌与获证节奏",
+            f"公开证书总量 {tot_cert} 项（近一年新获 {recent_cert} 项），归集企业资质 {ent_q}、行政许可 {lic_q}、高新认证 {ht_cnt}、排污许可 {pol_q} 条",
+            "汇总认监委体系认证、行业准入许可、高企认定、排污许可与荣誉资质记录",
             "按招投标与业务合作准入门槛逐项核对核心资质等级、发证机关及有效截止日",
         ))
 
-    exp = int(f.get("expired_count") or 0)
-    exp90 = int(f.get("expiring_90_count") or 0)
-    unk = int(f.get("unknown_expiry_count") or 0)
-    if exp > 0 or exp90 > 0:
-        conf, cs = _detail_conf(exp + exp90, gate, is_stats=True)
+    if ht_chk.get("has_hitech") and str(ht_chk.get("severity") or "") in ("高关注", "中关注"):
+        conf, cs = _detail_conf(int(ht_chk.get("total_batches") or 1), gate, is_stats=True)
         out.append(_mk(
-            "高关注" if exp > 0 else "中关注", conf, cs, "证书到期与续证预警",
-            f"检出已过期证书 {exp} 张、90 天内临期证书 {exp90} 张（另 {unk} 张未披露到期日待人工核验）",
-            "基于高企、行政许可与企业资质效期倒计时扫描",
-            "立即核查已过期及临期资质是否影响政企投标资格、税收优惠或排污合规，尽快启动复审换证",
+            str(ht_chk.get("severity") or "高关注"), conf, cs, "高新技术企业续期核查",
+            str(ht_chk.get("status") or "高企证书续期预警"),
+            str(ht_chk.get("summary") or "-"),
+            str(ht_chk.get("action") or "立即核实高企重新认定受理回执与公示进度"),
+        ))
+
+    exp_act = int(f.get("expired_active_count") if f.get("expired_active_count") is not None else (f.get("expired_count") or 0))
+    exp_sup = int(f.get("expired_superseded_count") or 0)
+    exp90 = int(f.get("expiring_90_count") or 0)
+    exp180 = int(f.get("expiring_180_count") or 0)
+    val_cnt = int(f.get("valid_count") or 0)
+    lt_cnt = int(f.get("long_term_count") or 0)
+    unk = int(f.get("unknown_expiry_count") or 0)
+    if exp_act > 0 or exp90 > 0 or exp180 > 0:
+        conf, cs = _detail_conf(exp_act + exp90 + exp180, gate, is_stats=True)
+        sup_txt = f"（另有 {exp_sup} 张历史旧证已换证覆盖）" if exp_sup > 0 else ""
+        out.append(_mk(
+            "高关注" if (exp_act > 0 or exp90 > 0) else "中关注", conf, cs, "五档证照效期与续证预警",
+            f"检出未续期已过期 {exp_act} 项{sup_txt}、90天内临期 {exp90} 项、180天内预警 {exp180} 项，有效在期 {val_cnt} 项、长期有效 {lt_cnt} 项",
+            "基于行政许可、高企认定、排污许可与荣誉资质五档效期倒计时扫描",
+            "按 90 天内临期与未续期过期清单立即核查换证回执，提前规划 180 天内预警证照续期",
         ))
     elif unk > 0:
         conf, cs = _detail_conf(unk, gate)
         out.append(_mk(
             "中关注", conf, cs, "证书有效期缺失待核验",
-            f"当前样本中有 {unk} 张证书/许可未返回明确截止日期",
+            f"当前样本中有 {unk} 张证书/许可未返回明确截止日期，有效在期/长期有效共 {val_cnt + lt_cnt} 项",
             "公开登记未标注有效期时不可默认长期有效",
             "向企业索要核心行业准入许可证与体系证书扫描件核验真实有效期",
         ))
 
-    for fd in (f.get("findings") or [])[:2]:
+    if isinstance(dual, Mapping) and (dual.get("current_items") or dual.get("historical_items")):
+        cur_items = dual.get("current_items") or []
+        hist_items = dual.get("historical_items") or []
+        conf, cs = _detail_conf(0, gate, is_l4=True)
+        cur_txt = "；".join(str(x.get("label") or "") for x in cur_items[:2]) or "近12个月无新增处罚/严重违法"
+        hist_txt = "；".join(str(x.get("label") or "") for x in hist_items[:2]) or "无12个月前历史处罚"
+        out.append(_mk(
+            "高关注" if cur_items else "提示参考", conf, cs, "行政处罚与严重违法失信记录",
+            f"当前存续/近12个月：{cur_txt}；历史已结/12个月前：{hist_txt}",
+            f"以 {dual.get('cutoff_date', '-')} 为日期分界，分别列出近12个月新增处罚和历史记录",
+            "逐项对照近12个月的处罚决定及适用条款，核查是否影响高新技术企业复审、施工或环保许可及政府采购资格",
+        ))
+
+    for fd in (f.get("findings") or [])[:3]:
         conf, cs = _detail_conf(0, gate, is_stats=True)
         layer_clean = str(fd.get("layer") or "资质结构分析").replace("L3", "").replace("L4", "").strip()
         out.append(_mk(
@@ -281,8 +312,8 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
         out.append(_mk(
             str(cv.get("关注级别") or "提示参考"), conf, cs, f"{cv.get('核验维度', '合规关联核对')}",
             str(cv.get("核查结果") or "-"),
-            "结合公开行政处罚与监管记录交叉核对",
-            "排查环保及行业监管行政处罚是否触及资质吊销或高企复审红线",
+            "结合公开招投标、行政处罚与严重违法记录交叉核对",
+            "核查环保及行业处罚决定是否导致资质吊销或影响高新技术企业复审",
         ))
     return out
 
