@@ -1,18 +1,17 @@
-# qualification-skill：已验收示例
+# qualification-skill：业务场景示例交付物
 
-本目录只展示 **6 个完全通过的真实正向场景**（最低要求4例）。
+本目录与 [README.md](../README.md)、[PRODUCT_README.md](../PRODUCT_README.md) 中的业务场景一一对应，提供可直接打开查阅的最新完整交付物组合。
 
-每例均为真实、非空、非缓存调用；技术检查、独立业务检查和离线浏览器检查全部通过。不把空数据、报错处理或仅生成页面计作通过。历史验收记录保留在本地 test-records/；本目录的 HTML/Markdown 由原 JSON 重渲染，不代表重新查询或重新验收。
+| 场景标题 | 模式 | 示例对象 | 快速查看交付物 |
+| --- | --- | --- | --- |
+| [中建八局 vs 中建三局 多投标主体资质准入对标分析](qual_compare_cscec/README.md) | `compare` | 中建八局 vs 中建三局 | [Word](qual_compare_cscec/多投标主体资质准入对标专报_中建八局_vs_中建三局.docx) · [JSON](qual_compare_cscec/data.json) |
+| [深圳迈瑞生物医疗电子股份有限公司 资质大数据报告](qual_compliance_mindray/README.md) | `compliance` | 深圳迈瑞生物医疗电子股份有限公司 | [Word](qual_compliance_mindray/证照有效期预警与合规审计专报_深圳迈瑞生物医疗电子股份有限公司.docx) · [JSON](qual_compliance_mindray/data.json) |
+| [中国建筑第八工程局有限公司 资质大数据报告](qual_cscec8/README.md) | `standard` | 中国建筑第八工程局有限公司 | [Word](qual_cscec8/企业合规资质核查专报_中国建筑第八工程局有限公司.docx) · [Excel](qual_cscec8/企业合规资质与到期预警台账_中国建筑第八工程局有限公司.xlsx) · [JSON](qual_cscec8/data.json) |
+| [小米科技有限责任公司 资质大数据报告](qual_xiaomi_subs/README.md) | `standard` | 小米科技有限责任公司 | [Word](qual_xiaomi_subs/企业合规资质核查专报_小米科技有限责任公司.docx) · [Excel](qual_xiaomi_subs/企业合规资质与到期预警台账_小米科技有限责任公司.xlsx) · [JSON](qual_xiaomi_subs/data.json) |
 
-| 场景 | 真实使用需求 | 报告 |
-|---|---|---|
-| [供应商资质准入](01-supplier-cert/README.md) | 核查华为技术有限公司的企业资质、荣誉资质、行政许可和高新技术企业认定。 | [HTML](01-supplier-cert/report.html) / [MD](01-supplier-cert/report.md) / [JSON](01-supplier-cert/report.json) |
-| [工程企业资质核查](02-construction-cert/README.md) | 查看中国建筑第八工程局有限公司的企业资质和行政许可。 | [HTML](02-construction-cert/report.html) / [MD](02-construction-cert/report.md) / [JSON](02-construction-cert/report.json) |
-| [高新技术认定核验](03-hitech-cert/README.md) | 核查宁德时代新能源科技股份有限公司的高新技术企业认定和其他资质。 | [HTML](03-hitech-cert/report.html) / [MD](03-hitech-cert/report.md) / [JSON](03-hitech-cert/report.json) |
-| [消费品企业许可审阅](04-consumer-license/README.md) | 查看贵州茅台酒股份有限公司的行政许可、企业资质和荣誉资质。 | [HTML](04-consumer-license/report.html) / [MD](04-consumer-license/report.md) / [JSON](04-consumer-license/report.json) |
-| [汽车企业资质画像](05-automotive-cert/README.md) | 生成比亚迪股份有限公司资质报告，关注企业资质、许可和高新认定。 | [HTML](05-automotive-cert/report.html) / [MD](05-automotive-cert/report.md) / [JSON](05-automotive-cert/report.json) |
-| [资质快速抽样](07-compact-cert/README.md) | 对小米科技有限责任公司生成每类前 5 条的资质快报。 | [HTML](07-compact-cert/report.html) / [MD](07-compact-cert/report.md) / [JSON](07-compact-cert/report.json) |
+## 说明与归档
 
-- [逐例验收结果](results.json) · [业务复核](review.json) · [证据摘要](evidence-index.json)
-- 完整测试记录仅存于本地 test-records/live-replaced-20261027/（仅本地审计用，不随本目录发布），不属于可展示示例。
-- 当前数据与结论限于原查询时点及公开样本；覆盖率不代表准确率或低风险。
+- 场景元数据清单：[scenarios.json](scenarios.json)
+- 以上示例均由实测数据按当前规范离线复编而成；各项指标口径、样本边界及局限详见各场景子目录 `README.md` 与报告文末「口径与边界」。
+- 早期历史验收批次（2026-10-27）原始记录保留在本地 `test-records/live-replaced-20261027/`（仅本地审计留档，不随远端仓库发布）。
+- 若场景包含 HTML 交互看板/报告，支持在浏览器中直接打开、离线交互筛选以及通过打印功能导出 PDF。

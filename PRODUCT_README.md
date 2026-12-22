@@ -83,6 +83,15 @@
 | 证照效期预警与环保行政合规审计 | Word 专报 + JSON 数据 | 高企续期交叉核查、排污许可有效性与倒计时排期 |
 | 多投标主体资质准入横向对标 | Word 专报 + JSON 数据 | 共同资质交集、独有高门槛证书与处罚清洁度对比 |
 
+**快速查看示例交付物**（更多说明见 [示例总览](examples/README.md)）：
+
+| 示例场景 | 快速查看 |
+| --- | --- |
+| 中建八局 vs 中建三局 多投标主体资质准入对标分析 | [Word](examples/qual_compare_cscec/多投标主体资质准入对标专报_中建八局_vs_中建三局.docx) · [JSON](examples/qual_compare_cscec/data.json) · [说明](examples/qual_compare_cscec/README.md) |
+| 深圳迈瑞生物医疗电子股份有限公司 资质大数据报告 | [Word](examples/qual_compliance_mindray/证照有效期预警与合规审计专报_深圳迈瑞生物医疗电子股份有限公司.docx) · [JSON](examples/qual_compliance_mindray/data.json) · [说明](examples/qual_compliance_mindray/README.md) |
+| 中国建筑第八工程局有限公司 资质大数据报告 | [Word](examples/qual_cscec8/企业合规资质核查专报_中国建筑第八工程局有限公司.docx) · [Excel](examples/qual_cscec8/企业合规资质与到期预警台账_中国建筑第八工程局有限公司.xlsx) · [JSON](examples/qual_cscec8/data.json) · [说明](examples/qual_cscec8/README.md) |
+| 小米科技有限责任公司 资质大数据报告 | [Word](examples/qual_xiaomi_subs/企业合规资质核查专报_小米科技有限责任公司.docx) · [Excel](examples/qual_xiaomi_subs/企业合规资质与到期预警台账_小米科技有限责任公司.xlsx) · [JSON](examples/qual_xiaomi_subs/data.json) · [说明](examples/qual_xiaomi_subs/README.md) |
+
 ## 💡 使用数据时，请留意
 
 - **区分公示时滞与实质断档。** 高企认定、医疗器械延续注册等证照在发证机关公示与公开库同步间可能存在时间差；报告标记为已过期或临期的关键证照，请向企业索取最新电子证照或受理回执核验。

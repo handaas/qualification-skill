@@ -105,15 +105,28 @@ python3 qualification-skill/scripts/verify_gate.py qualification-skill/output/qu
 | 证照效期预警与环保行政合规专项审计（`compliance`） | Word 专报（`.docx`）+ `data.json` |
 | 多投标主体资质准入横向对标（`compare`） | Word 专报（`.docx`）+ `data.json` |
 
+### 快速查看示例交付物
+
+全部业务场景示例成品已整理在 [examples/README.md](examples/README.md)，点击下方链接可直接快速查看：
+
+| 示例场景 | 模式 | 快速查看 |
+| --- | --- | --- |
+| 中建八局 vs 中建三局 多投标主体资质准入对标分析 | `compare` | [Word](examples/qual_compare_cscec/多投标主体资质准入对标专报_中建八局_vs_中建三局.docx) · [JSON](examples/qual_compare_cscec/data.json) · [说明](examples/qual_compare_cscec/README.md) |
+| 深圳迈瑞生物医疗电子股份有限公司 资质大数据报告 | `compliance` | [Word](examples/qual_compliance_mindray/证照有效期预警与合规审计专报_深圳迈瑞生物医疗电子股份有限公司.docx) · [JSON](examples/qual_compliance_mindray/data.json) · [说明](examples/qual_compliance_mindray/README.md) |
+| 中国建筑第八工程局有限公司 资质大数据报告 | `standard` | [Word](examples/qual_cscec8/企业合规资质核查专报_中国建筑第八工程局有限公司.docx) · [Excel](examples/qual_cscec8/企业合规资质与到期预警台账_中国建筑第八工程局有限公司.xlsx) · [JSON](examples/qual_cscec8/data.json) · [说明](examples/qual_cscec8/README.md) |
+| 小米科技有限责任公司 资质大数据报告 | `standard` | [Word](examples/qual_xiaomi_subs/企业合规资质核查专报_小米科技有限责任公司.docx) · [Excel](examples/qual_xiaomi_subs/企业合规资质与到期预警台账_小米科技有限责任公司.xlsx) · [JSON](examples/qual_xiaomi_subs/data.json) · [说明](examples/qual_xiaomi_subs/README.md) |
+
 ## 目录结构与延伸阅读
 
 ```text
 qualification-skill/
 ├── README.md                      # 安装、配置与使用指南
+├── PRODUCT_README.md              # 面向业务用户的产品介绍与场景说明
 ├── SKILL.md                       # 智能体使用契约、场景路由与写作规范
 ├── requirements.txt               # 本 Skill 独立运行依赖
 ├── agents/openai.yaml             # 智能体元数据定义
 ├── assets/config.example.json     # 脱敏示例配置
+├── examples/                      # 业务场景示例交付物与说明（见 examples/README.md）
 ├── references/
 │   ├── deliverable-spec.md        # 交付物规格说明
 │   └── mcp-tools-reference.md     # MCP 工具参考 — qualification-mcp-server
@@ -128,5 +141,7 @@ qualification-skill/
 ```
 
 - [使用流程、意图路由与执行契约（SKILL.md）](SKILL.md)
+- [产品介绍与业务场景说明（PRODUCT_README.md）](PRODUCT_README.md)
+- [业务场景示例交付物总览（examples/README.md）](examples/README.md)
 - [交付物规格说明（`qualification-skill`）](references/deliverable-spec.md)
 - [MCP 工具参考 — qualification-mcp-server](references/mcp-tools-reference.md)
